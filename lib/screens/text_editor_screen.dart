@@ -177,6 +177,8 @@ class TextEditorScreen extends StatefulWidget {
 
 class _TextEditorScreenState extends State<TextEditorScreen> with WidgetsBindingObserver {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey();
+  final GlobalKey<EditorFileTreeState> _treeKey = GlobalKey();
+  bool _drawerOpen = false;
   final List<_EditorDoc> _docs = [];
   int _active = 0;
   EditorFiles? _files;
@@ -576,9 +578,15 @@ class _TextEditorScreenState extends State<TextEditorScreen> with WidgetsBinding
   Widget build(BuildContext context) {
     final doc = _doc;
     return PopScope(
-      canPop: widget.onRequestClose != null || !_anyDirty,
+      canPop: !_drawerOpen && (widget.onRequestClose != null || !_anyDirty),
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && widget.onRequestClose == null) _closeEditor();
+        if (didPop) return;
+        if (_drawerOpen) {
+          // Back walks up the file tree, and closes it at the opened folder.
+          if (_treeKey.currentState?.goUp() != true) _scaffoldKey.currentState?.closeDrawer();
+          return;
+        }
+        if (widget.onRequestClose == null) _closeEditor();
       },
       child: Theme(
         data: ThemeData.dark(useMaterial3: true).copyWith(
@@ -589,6 +597,7 @@ class _TextEditorScreenState extends State<TextEditorScreen> with WidgetsBinding
           key: _scaffoldKey,
           backgroundColor: _bg,
           drawer: _files == null ? null : _buildDrawer(),
+          onDrawerChanged: (open) => setState(() => _drawerOpen = open),
           appBar: _buildAppBar(doc),
           body: Column(
             children: [
@@ -764,6 +773,7 @@ class _TextEditorScreenState extends State<TextEditorScreen> with WidgetsBinding
                 ),
               )
             : EditorFileTree(
+                key: _treeKey,
                 files: _files!,
                 rootPath: folder,
                 activePath: _doc?.path,
