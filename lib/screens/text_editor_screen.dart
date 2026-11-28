@@ -6,6 +6,7 @@ import 'package:re_editor/re_editor.dart';
 import 'package:re_highlight/languages/all.dart';
 import 'package:re_highlight/re_highlight.dart';
 import 'package:re_highlight/styles/monokai-sublime.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:deskconn_mobile_app/core/file_explorer/file_explorer_controller.dart';
 import 'package:deskconn_mobile_app/core/terminal/terminal_background_service.dart';
@@ -16,6 +17,7 @@ import 'package:deskconn_mobile_app/core/wamp/desktop_connection_manager.dart';
 import 'package:deskconn_mobile_app/theme/editor_colors.dart';
 import 'package:deskconn_mobile_app/theme/overlay.dart';
 import 'package:deskconn_mobile_app/widgets/editor_file_tree.dart';
+import 'package:deskconn_mobile_app/widgets/pinch_listener.dart';
 import 'package:deskconn_mobile_app/widgets/remote_path_picker.dart';
 
 const _bg = DeskconnEditor.background;
@@ -108,6 +110,16 @@ String _dirOf(String path) {
   return slash > 0 ? path.substring(0, slash) : '/';
 }
 
+const _prefKeyEditorFontSize = 'editor_font_size';
+const _defaultFontSize = 13.0;
+const _minFontSize = 8.0;
+const _maxFontSize = 32.0;
+
+/// The font size for a pinch of [scale] that started at [base], in half-point steps.
+@visibleForTesting
+double editorFontSizeFor(double base, double scale) =>
+    ((base * scale).clamp(_minFontSize, _maxFontSize) * 2).roundToDouble() / 2;
+
 class _EditorDoc {
   _EditorDoc(this.path);
 
@@ -173,6 +185,8 @@ class _TextEditorScreenState extends State<TextEditorScreen> with WidgetsBinding
   bool _wordWrap = false;
   bool _autoClose = true;
   bool _keyboardOpen = false;
+  double _fontSize = _defaultFontSize;
+  double _pinchBase = _defaultFontSize;
 
   _EditorDoc? get _doc => _docs.isEmpty ? null : _docs[_active.clamp(0, _docs.length - 1)];
 
@@ -183,7 +197,23 @@ class _TextEditorScreenState extends State<TextEditorScreen> with WidgetsBinding
     super.initState();
     _folder = widget.folder;
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_loadFontSize());
     _connect();
+  }
+
+  Future<void> _loadFontSize() async {
+    final size = (await SharedPreferences.getInstance()).getDouble(_prefKeyEditorFontSize);
+    if (size != null && mounted) setState(() => _fontSize = size.clamp(_minFontSize, _maxFontSize));
+  }
+
+  void _pinchTo(double scale) {
+    final size = editorFontSizeFor(_pinchBase, scale);
+    if (size != _fontSize) setState(() => _fontSize = size);
+  }
+
+  void _saveFontSize() {
+    final size = _fontSize;
+    unawaited(SharedPreferences.getInstance().then((prefs) => prefs.setDouble(_prefKeyEditorFontSize, size)));
   }
 
   @override
@@ -855,7 +885,18 @@ class _TextEditorScreenState extends State<TextEditorScreen> with WidgetsBinding
       return _Message(icon: Icons.error_outline, message: doc.loadError!, action: ('Retry', () => _load(doc)));
     }
     if (doc.review) return _ReviewView(key: ObjectKey(doc), doc: doc, onChanged: () => setState(() {}));
-    return _EditorView(key: ObjectKey(doc), doc: doc, wordWrap: _wordWrap, autoClose: _autoClose);
+    return PinchListener(
+      onStart: () => _pinchBase = _fontSize,
+      onUpdate: _pinchTo,
+      onEnd: _saveFontSize,
+      child: _EditorView(
+        key: ObjectKey(doc),
+        doc: doc,
+        wordWrap: _wordWrap,
+        autoClose: _autoClose,
+        fontSize: _fontSize,
+      ),
+    );
   }
 }
 
@@ -956,8 +997,15 @@ class _EditorView extends StatelessWidget {
   final _EditorDoc doc;
   final bool wordWrap;
   final bool autoClose;
+  final double fontSize;
 
-  const _EditorView({super.key, required this.doc, required this.wordWrap, required this.autoClose});
+  const _EditorView({
+    super.key,
+    required this.doc,
+    required this.wordWrap,
+    required this.autoClose,
+    required this.fontSize,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -970,7 +1018,7 @@ class _EditorView extends StatelessWidget {
       wordWrap: wordWrap,
       autocompleteSymbols: autoClose,
       style: CodeEditorStyle(
-        fontSize: 13,
+        fontSize: fontSize,
         fontFamily: 'monospace',
         fontHeight: 1.4,
         textColor: _text,
@@ -994,8 +1042,8 @@ class _EditorView extends StatelessWidget {
           DefaultCodeLineNumber(
             controller: editingController,
             notifier: notifier,
-            textStyle: const TextStyle(color: DeskconnEditor.lineNumber, fontSize: 12, fontFamily: 'monospace'),
-            focusedTextStyle: const TextStyle(color: _muted, fontSize: 12, fontFamily: 'monospace'),
+            textStyle: TextStyle(color: DeskconnEditor.lineNumber, fontSize: fontSize - 1, fontFamily: 'monospace'),
+            focusedTextStyle: TextStyle(color: _muted, fontSize: fontSize - 1, fontFamily: 'monospace'),
           ),
           DefaultCodeChunkIndicator(
             width: 22,
