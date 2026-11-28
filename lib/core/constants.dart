@@ -40,6 +40,7 @@ class DeskconnProcedures {
   static const String deskconndCapabilitiesWatch = 'com.deskconn.capabilities.watch';
   static const String deskconndMachineInfo = 'com.deskconn.machine.info';
   static const String deskconndManifestGet = 'com.deskconn.manifest.get';
+  static const String deskconndManifestFile = 'com.deskconn.manifest.file';
   static const String deskconndFileBrowse = 'com.deskconn.file.browse';
   static const String deskconndFileCopy = 'com.deskconn.file.copy';
   static const String deskconndFileDelete = 'com.deskconn.file.delete';
