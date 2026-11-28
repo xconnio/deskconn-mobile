@@ -35,6 +35,7 @@ import 'package:deskconn_mobile_app/widgets/app_dock.dart';
 import 'package:deskconn_mobile_app/widgets/nav_destination.dart';
 import 'package:deskconn_mobile_app/widgets/floating_window.dart';
 import 'package:deskconn_mobile_app/widgets/recents_view.dart';
+import 'package:app_engine/app_engine.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:provider/provider.dart';
@@ -657,6 +658,9 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
   Map<String, Widget> _launcherTiles(BuildContext context, {required bool enabled, required bool onWallpaper}) {
     final palette = DeskconnPalette.of(context);
     void launch(VoidCallback open) => open();
+    final realm = _realm;
+    // Manifest apps' own icons load from the desktop over its session.
+    final session = realm == null ? null : DesktopConnectionManager().get(realm)?.session;
 
     return {
       'files': LauncherTile(
@@ -702,6 +706,8 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
       for (final app in _manifestApps)
         'manifest:${app.id}': LauncherTile(
           icon: Icons.widgets_outlined,
+          image: app.icon,
+          loadImage: session == null ? null : manifestFileLoader(session, realm: realm!, appId: app.id),
           badgeColor: palette.osMint,
           title: app.name,
           enabled: enabled,
@@ -1592,6 +1598,10 @@ class LauncherTile extends StatelessWidget {
   static const _labelLineHeight = 1.2;
 
   final IconData icon;
+
+  /// A manifest app's own icon (see [ManifestIcon]), shown instead of [icon] when it loads.
+  final String? image;
+  final ManifestFileLoader? loadImage;
   final Color badgeColor;
   final String title;
   final VoidCallback onTap;
@@ -1601,6 +1611,8 @@ class LauncherTile extends StatelessWidget {
   const LauncherTile({
     super.key,
     required this.icon,
+    this.image,
+    this.loadImage,
     required this.badgeColor,
     required this.title,
     required this.onTap,
@@ -1632,7 +1644,16 @@ class LauncherTile extends StatelessWidget {
                   ? [BoxShadow(color: DeskconnOverlay.shadow, blurRadius: 6, offset: const Offset(0, 2))]
                   : null,
             ),
-            child: Icon(icon, size: 26, color: DeskconnOverlay.foreground),
+            child: image == null
+                ? Icon(icon, size: 26, color: DeskconnOverlay.foreground)
+                : Center(
+                    child: ManifestIcon(
+                      icon: image,
+                      loadFile: loadImage,
+                      size: 26,
+                      fallback: Icon(icon, size: 26, color: DeskconnOverlay.foreground),
+                    ),
+                  ),
           ),
           const SizedBox(height: 4),
           SizedBox(
