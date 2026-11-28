@@ -84,13 +84,12 @@ class _ResourceMonitorViewState extends State<ResourceMonitorView> with SingleTi
   ResourceMonitorController? _controller;
   Timer? _timer;
 
-  bool _loading = true;
   String? _error;
   String? _actionError;
 
   DeviceInfo? _info;
-  List<ProcessInfo> _processes = [];
-  List<AppInfo> _apps = [];
+  List<ProcessInfo>? _processes;
+  List<AppInfo>? _apps;
   String _processSearch = '';
   bool _showLogicalCpus = false;
 
@@ -144,7 +143,6 @@ class _ResourceMonitorViewState extends State<ResourceMonitorView> with SingleTi
       if (mounted) {
         setState(() {
           _error = 'No internet connection';
-          _loading = false;
         });
       }
       return;
@@ -165,7 +163,6 @@ class _ResourceMonitorViewState extends State<ResourceMonitorView> with SingleTi
       if (mounted) {
         setState(() {
           _error = _friendlyError(e);
-          _loading = false;
         });
       }
     }
@@ -238,7 +235,6 @@ class _ResourceMonitorViewState extends State<ResourceMonitorView> with SingleTi
         _info = info;
         _error = null;
         _actionError = null;
-        _loading = false;
         _pushHistory(_netHistory, info.networkTotalBps);
       });
     } catch (e) {
@@ -246,7 +242,6 @@ class _ResourceMonitorViewState extends State<ResourceMonitorView> with SingleTi
       final sessionAlive = !DesktopConnectionManager().isDeadSessionError(controller.session, e);
       final message = _friendlyError(e);
       setState(() {
-        _loading = false;
         if (_info == null) {
           _error = message;
         } else {
@@ -365,7 +360,6 @@ class _ResourceMonitorViewState extends State<ResourceMonitorView> with SingleTi
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) return const Center(child: CircularProgressIndicator());
     if (_error != null && _info == null) return _ErrorView(message: _error!);
     return Column(
       children: [
@@ -478,13 +472,15 @@ class _ResourceMonitorViewState extends State<ResourceMonitorView> with SingleTi
   }
 
   Widget _buildAppsTab() {
-    if (_apps.isEmpty) return const _EmptyView(message: 'No apps found.');
+    final apps = _apps;
+    if (apps == null) return const _LoadingView();
+    if (apps.isEmpty) return const _EmptyView(message: 'No apps found.');
     return ListView.separated(
       padding: const EdgeInsets.all(12),
-      itemCount: _apps.length,
+      itemCount: apps.length,
       separatorBuilder: (_, _) => const Divider(height: 1),
       itemBuilder: (context, index) {
-        final app = _apps[index];
+        final app = apps[index];
         final iconBytes = _iconCache[app.iconName];
         return ListTile(
           onLongPress: () => _showActionSheet(label: app.name, pids: app.pids),
@@ -512,10 +508,12 @@ class _ResourceMonitorViewState extends State<ResourceMonitorView> with SingleTi
   }
 
   Widget _buildProcessesTab() {
+    final processes = _processes;
     final query = _processSearch.trim().toLowerCase();
-    final filtered =
-        (query.isEmpty ? _processes : _processes.where((p) => p.name.toLowerCase().contains(query)).toList())
-          ..sort((a, b) => b.memRss.compareTo(a.memRss));
+    final filtered = [
+      for (final p in processes ?? const <ProcessInfo>[])
+        if (query.isEmpty || p.name.toLowerCase().contains(query)) p,
+    ]..sort((a, b) => b.memRss.compareTo(a.memRss));
 
     return Column(
       children: [
@@ -532,8 +530,12 @@ class _ResourceMonitorViewState extends State<ResourceMonitorView> with SingleTi
           ),
         ),
         Expanded(
-          child: filtered.isEmpty
-              ? const _EmptyView(message: 'No processes found.')
+          child: processes == null
+              ? const _LoadingView()
+              : filtered.isEmpty
+              ? _EmptyView(
+                  message: query.isEmpty ? 'No processes found.' : 'No processes match “${_processSearch.trim()}”.',
+                )
               : ListView.separated(
                   itemCount: filtered.length,
                   separatorBuilder: (_, _) => const Divider(height: 1),
@@ -568,7 +570,7 @@ class _ResourceMonitorViewState extends State<ResourceMonitorView> with SingleTi
 
   Widget _buildProcessorTab() {
     final info = _info;
-    if (info == null) return const _EmptyView(message: 'No data.');
+    if (info == null) return const _LoadingView();
     final overall = info.cpuOverall;
 
     return ListView(
@@ -659,7 +661,7 @@ class _ResourceMonitorViewState extends State<ResourceMonitorView> with SingleTi
 
   Widget _buildMemoryTab() {
     final info = _info;
-    if (info == null) return const _EmptyView(message: 'No data.');
+    if (info == null) return const _LoadingView();
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -734,7 +736,7 @@ class _ResourceMonitorViewState extends State<ResourceMonitorView> with SingleTi
 
   Widget _buildDiskTab() {
     final info = _info;
-    if (info == null) return const _EmptyView(message: 'No data.');
+    if (info == null) return const _LoadingView();
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -781,7 +783,7 @@ class _ResourceMonitorViewState extends State<ResourceMonitorView> with SingleTi
 
   Widget _buildNetworkTab() {
     final info = _info;
-    if (info == null) return const _EmptyView(message: 'No data.');
+    if (info == null) return const _LoadingView();
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -900,6 +902,15 @@ class _SettingRow extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+class _LoadingView extends StatelessWidget {
+  const _LoadingView();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Center(child: SizedBox(width: 24, height: 24, child: CircularProgressIndicator(strokeWidth: 2.5)));
   }
 }
 

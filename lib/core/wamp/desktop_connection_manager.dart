@@ -75,6 +75,9 @@ class DesktopConnectionManager {
   final Set<DesktopConnection> _standaloneConnections = {};
   final Expando<String> _standaloneRealms = Expando();
 
+  @visibleForTesting
+  void cacheConnection(String realm, DesktopConnection connection) => _connections['session:$realm'] = connection;
+
   final ValueNotifier<Set<String>> reconnectingRealms = ValueNotifier(const {});
 
   static const _webRtcFailureFallbackThreshold = 2;
