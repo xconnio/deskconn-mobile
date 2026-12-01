@@ -329,9 +329,6 @@ class _AppBootstrapState extends State<AppBootstrap> with WidgetsBindingObserver
           builder: (_) => ShareUploadScreen(files: files),
         );
       }
-      if (ShareService.instance.pendingFiles.value.isEmpty) {
-        await ShareService.instance.finishIfShareOnly();
-      }
       _handlingSharedFiles = false;
       if (mounted) setState(() {});
       if (ShareService.instance.pendingFiles.value.isNotEmpty) {
