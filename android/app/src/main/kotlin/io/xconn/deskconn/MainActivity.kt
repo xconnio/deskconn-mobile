@@ -31,11 +31,6 @@ class MainActivity : FlutterActivity() {
     private val storagePermissionRequestId = 1108
     private var pendingSharedFiles: List<Map<String, Any?>> = emptyList()
     private var pendingSave: Triple<String, ByteArray, MethodChannel.Result>? = null
-    // True only when this Activity instance was freshly created (cold start)
-    // specifically to handle an incoming share. If the app was already
-    // running and received the share via onNewIntent instead, this stays
-    // false so we never finish() an Activity the user is actively using.
-    private var launchedForShareOnly = false
     private var engineReused = false
 
     override fun provideFlutterEngine(context: Context): FlutterEngine {
@@ -57,10 +52,16 @@ class MainActivity : FlutterActivity() {
             startService(Intent(this, TaskRemovedService::class.java))
         } catch (e: IllegalStateException) {
         }
-        pendingSharedFiles = extractSharedFiles(intent)
-        launchedForShareOnly = pendingSharedFiles.isNotEmpty()
+        // A relaunch from Recents or a recreated activity still carries the share
+        // it started with, already handled unless Dart hadn't taken it yet.
+        val relaunched = if (savedInstanceState != null) {
+            !savedInstanceState.getBoolean(SHARE_PENDING)
+        } else {
+            (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        }
+        pendingSharedFiles = if (relaunched) emptyList() else consumeSharedFiles(intent)
         if (engineReused) setFrameworkHandlesBack(true)
-        if (engineReused && pendingSharedFiles.isNotEmpty()) {
+        if (dartAskedForShares && pendingSharedFiles.isNotEmpty()) {
             val files = pendingSharedFiles
             pendingSharedFiles = emptyList()
             flutterEngine?.dartExecutor?.binaryMessenger?.let {
@@ -80,8 +81,14 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        val sharedFiles = extractSharedFiles(intent)
+        val sharedFiles = consumeSharedFiles(intent)
         if (sharedFiles.isNotEmpty()) {
+            if (!dartAskedForShares) {
+                // Dart isn't listening yet (e.g. the process was just started): it
+                // asks for these with consumeInitialSharedFiles once it starts.
+                pendingSharedFiles = pendingSharedFiles + sharedFiles
+                return
+            }
             flutterEngine?.dartExecutor?.binaryMessenger?.let {
                 MethodChannel(it, shareChannel).invokeMethod("sharedFiles", sharedFiles)
             }
@@ -97,6 +104,11 @@ class MainActivity : FlutterActivity() {
         flutterEngine?.dartExecutor?.binaryMessenger?.let {
             MethodChannel(it, shellChannel).invokeMethod(method, mapOf("realm" to realm))
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(SHARE_PENDING, pendingSharedFiles.isNotEmpty())
     }
 
     override fun onDestroy() {
@@ -178,15 +190,10 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "consumeInitialSharedFiles" -> {
+                        dartAskedForShares = true
                         val files = pendingSharedFiles
                         pendingSharedFiles = emptyList()
                         result.success(files)
-                    }
-                    "finishIfShareOnly" -> {
-                        if (launchedForShareOnly) {
-                            finishAndRemoveTask()
-                        }
-                        result.success(null)
                     }
                     else -> result.notImplemented()
                 }
@@ -235,6 +242,23 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {
             result.error("SAVE_FAILED", e.message, null)
         }
+    }
+
+    // Reads a share's files, then clears the share from the activity's intent so
+    // later reads of it in this process don't see it again. The system keeps the
+    // original intent for a recreated activity: onCreate's relaunched check is
+    // what stops that replaying the share.
+    private fun consumeSharedFiles(intent: Intent?): List<Map<String, Any?>> {
+        val files = extractSharedFiles(intent)
+        if (files.isNotEmpty() && intent != null) {
+            setIntent(Intent(intent).apply {
+                action = Intent.ACTION_MAIN
+                removeExtra(Intent.EXTRA_STREAM)
+                removeExtra(Intent.EXTRA_TEXT)
+                clipData = null
+            })
+        }
+        return files
     }
 
     private fun extractSharedFiles(intent: Intent?): List<Map<String, Any?>> {
@@ -428,5 +452,14 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         const val ENGINE_ID = "deskconn_main"
+
+        // Whether Dart has asked for the launch's shared files, so it is
+        // listening for later ones; until then a share waits in
+        // pendingSharedFiles. It belongs to the cached engine, which outlives
+        // any one activity. There is only ever one MainActivity (singleTask: a
+        // second one would take the engine and leave this one black), so later
+        // shares arrive in onNewIntent.
+        private var dartAskedForShares = false
+        private const val SHARE_PENDING = "share_pending"
     }
 }
