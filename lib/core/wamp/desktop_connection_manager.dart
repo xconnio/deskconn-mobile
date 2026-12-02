@@ -16,13 +16,16 @@ const bool kForceWebRtcOnly = false;
 
 class DesktopConnection {
   final Session session;
-  final bool isP2P;
+
+  /// Whether new calls currently take a direct path; it follows negotiation.
+  bool isP2P;
   final web_rtc.WebRTCSession? webRtcSession;
+
+  /// Whether this connection asked for a direct path, and so has one to follow.
+  final bool negotiatesDirect;
   bool isAgentOnline = false;
 
   FileExplorerController? explorerController;
-
-  void Function()? onDisconnected;
 
   FileStreamServer? _fileStreamServer;
 
@@ -32,7 +35,7 @@ class DesktopConnection {
 
   FileStreamService get fileStreamService => fileStreamServer.service;
 
-  DesktopConnection({required this.session, required this.isP2P, this.webRtcSession});
+  DesktopConnection({required this.session, required this.isP2P, this.webRtcSession, this.negotiatesDirect = false});
 
   Future<void> dispose() async {
     try {
@@ -71,16 +74,21 @@ class DesktopConnectionManager {
   final Map<String, Future<DesktopConnection>> _pendingConnections = {};
   final Set<String> _noWebRtcSupportRealms = {};
   final Set<String> _everConnectedRealms = {};
-  final Map<String, int> _webRtcFailureCount = {};
   final Set<DesktopConnection> _standaloneConnections = {};
   final Expando<String> _standaloneRealms = Expando();
+  final StreamController<String> _disconnects = StreamController.broadcast();
+
+  /// The realms whose connection dropped unexpectedly, so screens can show it and connect again.
+  Stream<String> get disconnects => _disconnects.stream;
 
   @visibleForTesting
   void cacheConnection(String realm, DesktopConnection connection) => _connections['session:$realm'] = connection;
 
   final ValueNotifier<Set<String>> reconnectingRealms = ValueNotifier(const {});
 
-  static const _webRtcFailureFallbackThreshold = 2;
+  /// The realms whose new calls currently take a direct path, so screens can show it.
+  final ValueNotifier<Set<String>> directRealms = ValueNotifier(const {});
+
   static const _heartbeatInterval = Duration(seconds: 8);
   static const _heartbeatTimeout = Duration(seconds: 5);
   static const heartbeatMaxMisses = 3;
@@ -109,18 +117,30 @@ class DesktopConnectionManager {
 
   static const _webRtcDisposeCooldown = Duration(seconds: 3);
   final Map<String, DateTime> _lastWebRtcDisposeAt = {};
-  final Map<String, Future<void>> _pendingWebRtcDispose = {};
+
+  /// Each realm's closes of a session that may hold a WebRTC peer, still running. A managed
+  /// session starts its peer as it opens, so it counts whether or not it went direct.
+  final Map<String, List<Future<void>>> _pendingWebRtcDisposes = {};
 
   void _markWebRtcDisposed(String realm, Future<void> disposeFuture) {
     _lastWebRtcDisposeAt[realm] = DateTime.now();
-    _pendingWebRtcDispose[realm] = disposeFuture;
+    (_pendingWebRtcDisposes[realm] ??= []).add(disposeFuture);
+    disposeFuture.whenComplete(() {
+      final pending = _pendingWebRtcDisposes[realm];
+      pending?.remove(disposeFuture);
+      if (pending != null && pending.isEmpty) _pendingWebRtcDisposes.remove(realm);
+    }).ignore();
   }
 
-  Future<void> _awaitWebRtcDisposeCooldown(String realm) async {
-    final pending = _pendingWebRtcDispose[realm];
-    if (pending != null) {
-      await pending.catchError((_) {});
-    }
+  Future<void> _awaitWebRtcDisposeCooldown(String realm, {bool capWait = false}) async {
+    // A close on a dead network can take its full leave timeout. A managed connect's hub part need
+    // not wait it out, its peer negotiation retries; a legacy WebRTC connect waits for every
+    // close, as the desktop cannot have two peers from this client at once.
+    final pending = List.of(_pendingWebRtcDisposes[realm] ?? const <Future<void>>[]);
+    await Future.wait([
+      for (final close in pending)
+        (capWait ? close.timeout(_disposeWaitLimit, onTimeout: () {}) : close).catchError((_) {}),
+    ]);
     final lastDispose = _lastWebRtcDisposeAt[realm];
     if (lastDispose == null) return;
     final remaining = _webRtcDisposeCooldown - DateTime.now().difference(lastDispose);
@@ -133,6 +153,13 @@ class DesktopConnectionManager {
     debugPrint('[DesktopSession ${DateTime.now().toIso8601String()}] $message');
   }
 
+  /// The realm's cached connection if its session is up. Unlike [get], which drops a dead one
+  /// quietly, it leaves the cache alone; only onDisconnect and the heartbeat report drops.
+  DesktopConnection? peek(String realm) {
+    final connection = _connections['session:$realm'];
+    return connection != null && connection.session.isConnected() ? connection : null;
+  }
+
   DesktopConnection? get(String realm) {
     final key = 'session:$realm';
     final connection = _connections[key];
@@ -141,9 +168,9 @@ class DesktopConnectionManager {
       return connection;
     }
     if (connection != null) {
-      _log('cache stale realm=$realm removing disconnected session');
+      _log('cache stale realm=$realm dropping disconnected session');
+      unawaited(_dropConnection(key, connection, reason: 'session found disconnected', notify: false));
     }
-    _connections.remove(key);
     return null;
   }
 
@@ -194,34 +221,22 @@ class DesktopConnectionManager {
     final existing = _connections[key];
     if (existing != null) {
       try {
+        // A live session is shared, even a hub-only one a caller now wants direct: closing it would
+        // end what other screens have open on it. It is replaced on its next reconnect.
         if (existing.session.isConnected()) {
           _log('reuse realm=$realm p2p=${existing.isP2P}');
           return existing;
         }
       } catch (_) {}
-      _log('dropping disconnected cached session realm=$realm');
-      await release(realm);
+      await _dropConnection(key, existing, reason: 'cached session disconnected', notify: false);
     }
 
-    DesktopConnection connection;
-    try {
-      connection = await _negotiateConnection(
-        realm: realm,
-        authId: authId,
-        webRtcEnabled: webRtcEnabled,
-        privateKey: privateKey,
-      );
-    } catch (e) {
-      if (webRtcEnabled && !kForceWebRtcOnly) {
-        final failures = (_webRtcFailureCount[realm] ?? 0) + 1;
-        _webRtcFailureCount[realm] = failures;
-        if (failures >= _webRtcFailureFallbackThreshold) {
-          _log('falling back to routed realm=$realm after $failures consecutive webrtc failures');
-          return _connectInternal(realm: realm, authId: authId, webRtcEnabled: false, privateKey: privateKey);
-        }
-      }
-      rethrow;
-    }
+    final connection = await _negotiateConnection(
+      realm: realm,
+      authId: authId,
+      webRtcEnabled: webRtcEnabled,
+      privateKey: privateKey,
+    );
 
     _connections[key] = connection;
     _everConnectedRealms.add(key);
@@ -230,6 +245,8 @@ class DesktopConnectionManager {
     connection.session.onDisconnect(() {
       unawaited(_dropConnection(key, connection, reason: 'session disconnected'));
     });
+    // Polled only once cached: the poll stops as soon as its connection is no longer the realm's.
+    if (connection.negotiatesDirect) unawaited(followDirectPath(realm, connection));
 
     return connection;
   }
@@ -240,11 +257,14 @@ class DesktopConnectionManager {
     required bool webRtcEnabled,
     required String privateKey,
   }) async {
+    // Standalone profiles (the VPN) need raw WebRTC channels, so they negotiate
+    // the legacy path; the hub session alone is not enough for them.
     final connection = await _negotiateConnection(
       realm: realm,
       authId: authId,
       webRtcEnabled: webRtcEnabled,
       privateKey: privateKey,
+      legacyDirect: webRtcEnabled,
     );
     _standaloneConnections.add(connection);
     _standaloneRealms[connection] = realm;
@@ -255,7 +275,7 @@ class DesktopConnectionManager {
     _standaloneConnections.remove(connection);
     final disposeFuture = connection.dispose();
     final realm = _standaloneRealms[connection];
-    if (connection.isP2P && realm != null) _markWebRtcDisposed(realm, disposeFuture);
+    if (connection.webRtcSession != null && realm != null) _markWebRtcDisposed(realm, disposeFuture);
     await disposeFuture;
   }
 
@@ -264,6 +284,7 @@ class DesktopConnectionManager {
     required String authId,
     required bool webRtcEnabled,
     required String privateKey,
+    bool legacyDirect = false,
   }) async {
     final willUseWebRtc = webRtcEnabled || kForceWebRtcOnly;
 
@@ -272,32 +293,51 @@ class DesktopConnectionManager {
       throw Exception('wamp.error.no_such_procedure (cached: desktop agent does not support WebRTC)');
     }
 
-    _log('connect start realm=$realm webrtcPreferred=$webRtcEnabled');
+    _log('connect start realm=$realm webrtcPreferred=$webRtcEnabled legacy=$legacyDirect');
+
+    // A session asking for a direct path starts negotiating as it opens, so it waits out the
+    // desktop's teardown of the previous peer first.
+    final managedDirect = willUseWebRtc && !legacyDirect;
+    if (managedDirect) await _awaitWebRtcDisposeCooldown(realm, capWait: true);
 
     final standalone = StandaloneLogin.active;
     final signalingSession = standalone != null
-        ? await standalone.connect(realm)
+        ? await standalone.connect(realm, direct: managedDirect)
         : await WampClient().connectCryptoSignWithSerializer(
             authId: authId,
             privateKey: privateKey,
             realm: realm,
             serializer: CBORSerializer(),
+            direct: managedDirect,
           );
+
+    if (legacyDirect && willUseWebRtc) {
+      return _negotiateLegacyDirect(realm, authId, privateKey, signalingSession, standalone);
+    }
 
     if (!willUseWebRtc) {
       return DesktopConnection(session: signalingSession, isP2P: false);
     }
 
-    try {
-      await checkAgentOnline(signalingSession, const Duration(seconds: 4));
-    } on ApplicationError catch (e) {
-      _log('connect failed realm=$realm agent_offline=$e');
-      try {
-        await signalingSession.close();
-      } catch (_) {}
-      rethrow;
-    } catch (_) {}
+    await _requireAgentOnline(realm, signalingSession);
 
+    // The hub session is usable as soon as it connects: negotiation to a direct
+    // path runs in the background and new calls use the hub until it is up.
+    final connection = DesktopConnection(session: signalingSession, isP2P: false, negotiatesDirect: true);
+    _log('connect success realm=$realm transport=hub (direct negotiating)');
+    return connection;
+  }
+
+  /// The VPN rides raw WebRTC data channels, which the managed peer does not
+  /// expose, so it keeps the legacy signaling until that is available.
+  Future<DesktopConnection> _negotiateLegacyDirect(
+    String realm,
+    String authId,
+    String privateKey,
+    Session signalingSession,
+    StandaloneLogin? standalone,
+  ) async {
+    await _requireAgentOnline(realm, signalingSession);
     await _awaitWebRtcDisposeCooldown(realm);
 
     try {
@@ -315,8 +355,7 @@ class DesktopConnectionManager {
       );
 
       final connection = await web_rtc.connectWAMP(config);
-      _webRtcFailureCount.remove(realm);
-      _log('connect success realm=$realm transport=webrtc');
+      _log('connect success realm=$realm transport=webrtc (legacy)');
       return DesktopConnection(session: connection.session, isP2P: true, webRtcSession: connection);
     } catch (e) {
       _log('connect failed realm=$realm webrtc_failed=$e');
@@ -331,10 +370,93 @@ class DesktopConnectionManager {
     }
   }
 
+  /// Closes [session] and fails when the desktop agent answers that it is offline.
+  Future<void> _requireAgentOnline(String realm, Session session) async {
+    try {
+      await checkAgentOnline(session, const Duration(seconds: 4));
+    } on ApplicationError catch (e) {
+      _log('connect failed realm=$realm agent_offline=$e');
+      try {
+        await session.close();
+      } catch (_) {}
+      rethrow;
+    } catch (_) {}
+  }
+
+  static const _disposeWaitLimit = Duration(seconds: 2);
+  static const _directPollInterval = Duration(seconds: 2);
+  static const _directUnsupportedRecheck = Duration(seconds: 30);
+
+  /// Follows the managed direct path while the hub session stays usable, so the
+  /// P2P indicator reflects the path new calls actually take.
+  @visibleForTesting
+  Future<void> followDirectPath(String realm, DesktopConnection connection) async {
+    final key = 'session:$realm';
+    var wasDirect = false;
+    DateTime? unsupportedSince;
+    try {
+      while (connection.session.isConnected()) {
+        // A released connection owns nothing: stop instead of reporting for its realm.
+        if (_connections[key] != connection) return;
+        final ConnectionPath path;
+        try {
+          path = await connection.session.path().timeout(_directPollInterval);
+        } catch (e) {
+          // One failed poll is not the end of the path: try again while the session lives.
+          _log('direct poll failed realm=$realm error=$e');
+          await Future<void>.delayed(_directPollInterval);
+          continue;
+        }
+        if (_connections[key] != connection) return;
+        final direct = path == ConnectionPath.direct;
+        if (direct && !wasDirect) {
+          _log('direct path up realm=$realm');
+        } else if (!direct && wasDirect) {
+          _log('direct path down realm=$realm path=$path');
+        }
+        connection.isP2P = direct;
+        _setDirect(realm, direct);
+        wasDirect = direct;
+
+        // The desktop may only be restarting, and the peer keeps retrying: keep following the
+        // path, and ask again why direct failed only now and then.
+        final now = DateTime.now();
+        if (!direct && (unsupportedSince == null || now.difference(unsupportedSince) >= _directUnsupportedRecheck)) {
+          final error = await connection.session
+              .directError()
+              .timeout(_directPollInterval)
+              .catchError((Object _) => null);
+          if (isDirectUnsupported(error)) {
+            if (unsupportedSince == null) _log('direct unsupported for now realm=$realm');
+            unsupportedSince = now;
+          } else {
+            unsupportedSince = null;
+          }
+        }
+        await Future<void>.delayed(_directPollInterval);
+      }
+    } catch (e) {
+      _log('direct poll failed realm=$realm error=$e');
+    } finally {
+      if (_connections[key] == connection) {
+        connection.isP2P = false;
+        _setDirect(realm, false);
+      }
+    }
+  }
+
+  void _setDirect(String realm, bool direct) {
+    final current = directRealms.value;
+    if (current.contains(realm) == direct) return;
+    directRealms.value = direct ? {...current, realm} : ({...current}..remove(realm));
+  }
+
+  /// Whether a direct failure means this desktop never supports direct paths.
+  static bool isDirectUnsupported(String? error) => error != null && error.contains('no_such_procedure');
+
   Future<void> verifyConnections() => _runHeartbeat(strict: true);
 
   Future<void> _handleNetworkChanged() async {
-    _webRtcFailureCount.clear();
     await _runHeartbeat(strict: true);
   }
 
@@ -379,16 +501,24 @@ class DesktopConnectionManager {
     }
   }
 
-  Future<void> _dropConnection(String key, DesktopConnection connection, {required String reason}) async {
+  Future<void> _dropConnection(
+    String key,
+    DesktopConnection connection, {
+    required String reason,
+    bool notify = true,
+  }) async {
     if (_connections[key] != connection) return;
     _connections.remove(key);
     final realm = key.startsWith('session:') ? key.substring('session:'.length) : key;
     _log('$reason realm=$realm p2p=${connection.isP2P} active=${_connections.length}');
     connection.isAgentOnline = false;
+    final hadDirect = connection.webRtcSession != null || connection.negotiatesDirect;
+    connection.isP2P = false;
+    _setDirect(realm, false);
     final disposeFuture = connection.dispose();
-    if (connection.isP2P) _markWebRtcDisposed(realm, disposeFuture);
+    if (hadDirect) _markWebRtcDisposed(realm, disposeFuture);
     unawaited(disposeFuture);
-    connection.onDisconnected?.call();
+    if (notify) _disconnects.add(realm);
   }
 
   Future<void> release(String realm) async {
@@ -396,8 +526,12 @@ class DesktopConnectionManager {
     final connection = _connections.remove(key);
     if (connection != null) {
       _log('release realm=$realm p2p=${connection.isP2P} remaining=${_connections.length}');
+      connection.isAgentOnline = false;
+      final hadDirect = connection.webRtcSession != null || connection.negotiatesDirect;
+      connection.isP2P = false;
+      _setDirect(realm, false);
       final disposeFuture = connection.dispose();
-      if (connection.isP2P) _markWebRtcDisposed(realm, disposeFuture);
+      if (hadDirect) _markWebRtcDisposed(realm, disposeFuture);
       unawaited(disposeFuture);
       return;
     }
@@ -407,9 +541,16 @@ class DesktopConnectionManager {
       _log('release realm=$realm pending=true');
       unawaited(
         pending.then((pendingConnection) async {
-          if (_connections[key] == pendingConnection) _connections.remove(key);
+          // Already dropped (and disposed) by the time it connected: nothing is left to release.
+          if (_connections[key] != pendingConnection) return;
+          _connections.remove(key);
+          pendingConnection.isAgentOnline = false;
+          pendingConnection.isP2P = false;
+          _setDirect(realm, false);
           final disposeFuture = pendingConnection.dispose();
-          if (pendingConnection.isP2P) _markWebRtcDisposed(realm, disposeFuture);
+          if (pendingConnection.webRtcSession != null || pendingConnection.negotiatesDirect) {
+            _markWebRtcDisposed(realm, disposeFuture);
+          }
           unawaited(disposeFuture);
         }, onError: (_) {}),
       );
@@ -443,10 +584,14 @@ class DesktopConnectionManager {
     final standalones = List<DesktopConnection>.of(_standaloneConnections);
     _standaloneConnections.clear();
     for (final connection in standalones) {
-      await connection.dispose();
+      final disposeFuture = connection.dispose();
+      final realm = _standaloneRealms[connection];
+      if (connection.webRtcSession != null && realm != null) _markWebRtcDisposed(realm, disposeFuture);
+      // One failing close must not leave the rest, or the caches below, behind.
+      await disposeFuture.catchError((_) {});
     }
     _noWebRtcSupportRealms.clear();
-    _webRtcFailureCount.clear();
     _everConnectedRealms.clear();
+    directRealms.value = const {};
   }
 }

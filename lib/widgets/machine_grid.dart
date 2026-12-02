@@ -106,7 +106,8 @@ class _MachineGridState extends State<MachineGrid> {
 
   _RowStatus _statusFor(String realm) {
     if (!ConnectivityService().hasConnection) return _RowStatus.offline;
-    final connection = DesktopConnectionManager().get(realm);
+    // Built on every path change, so it must not drop a dead session before it is disposed.
+    final connection = DesktopConnectionManager().peek(realm);
     if (connection != null) {
       return connection.isP2P ? _RowStatus.p2p : _RowStatus.routed;
     }
@@ -119,6 +120,7 @@ class _MachineGridState extends State<MachineGrid> {
     _livenessTimer = Timer.periodic(const Duration(seconds: 15), (_) => _verifyAllLiveness());
     WallpaperChoice.choices.addListener(_onWallpaperChoice);
     ConnectivityService().addListener(_handleConnectivityChanged);
+    DesktopConnectionManager().directRealms.addListener(_handleDirectChanged);
   }
 
   @override
@@ -126,7 +128,12 @@ class _MachineGridState extends State<MachineGrid> {
     _livenessTimer?.cancel();
     WallpaperChoice.choices.removeListener(_onWallpaperChoice);
     ConnectivityService().removeListener(_handleConnectivityChanged);
+    DesktopConnectionManager().directRealms.removeListener(_handleDirectChanged);
     super.dispose();
+  }
+
+  void _handleDirectChanged() {
+    if (mounted) setState(() {});
   }
 
   void _handleConnectivityChanged() {

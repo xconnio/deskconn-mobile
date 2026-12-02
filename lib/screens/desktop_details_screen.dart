@@ -285,6 +285,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
   List<ManifestAppEntry> _manifestApps = [];
   Map<String, bool> _capabilities = const {};
   Session? _appsWatchSession;
+  StreamSubscription<String>? _disconnects;
 
   String? get _realm => widget.desktop['realm']?.toString();
 
@@ -299,6 +300,10 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
     unawaited(_loadLauncherOrder());
     ConnectivityService().addListener(_handleConnectivityChanged);
     DesktopConnectionManager().reconnectingRealms.addListener(_handleReconnecting);
+    DesktopConnectionManager().directRealms.addListener(_handleDirectChanged);
+    _disconnects = DesktopConnectionManager().disconnects.listen((realm) {
+      if (realm == _realm) _handleConnectionDisconnected();
+    });
     WidgetsBinding.instance.addObserver(this);
     final handle = widget.handle;
     if (handle != null) {
@@ -328,6 +333,18 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
         () => _connectionStatus = connection.isP2P ? DesktopConnectionStatus.p2p : DesktopConnectionStatus.routed,
       );
     }
+  }
+
+  void _handleDirectChanged() {
+    final realm = _realm;
+    if (realm == null || !mounted) return;
+    if (DesktopConnectionManager().reconnectingRealms.value.contains(realm)) return;
+    final connection = DesktopConnectionManager().peek(realm);
+    // Only a desktop already shown as connected moves between P2P and routed.
+    if (connection == null || !connection.isAgentOnline) return;
+    if (_connectionStatus != DesktopConnectionStatus.p2p && _connectionStatus != DesktopConnectionStatus.routed) return;
+    final status = connection.isP2P ? DesktopConnectionStatus.p2p : DesktopConnectionStatus.routed;
+    if (status != _connectionStatus) setState(() => _connectionStatus = status);
   }
 
   void _syncHandle() {
@@ -372,8 +389,8 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
     WidgetsBinding.instance.removeObserver(this);
     ConnectivityService().removeListener(_handleConnectivityChanged);
     DesktopConnectionManager().reconnectingRealms.removeListener(_handleReconnecting);
-    final realm = _realm;
-    if (realm != null) DesktopConnectionManager().get(realm)?.onDisconnected = null;
+    DesktopConnectionManager().directRealms.removeListener(_handleDirectChanged);
+    unawaited(_disconnects?.cancel());
     _windowManager.dispose();
     for (final image in _appSnapshots.values) {
       image.dispose();
@@ -1036,7 +1053,6 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
 
     final cached = realm == null ? null : DesktopConnectionManager().get(realm);
     if (cached != null && cached.isAgentOnline) {
-      cached.onDisconnected = _handleConnectionDisconnected;
       if (mounted) {
         setState(() => _connectionStatus = cached.isP2P ? DesktopConnectionStatus.p2p : DesktopConnectionStatus.routed);
       }
@@ -1109,8 +1125,6 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
         privateKey: privateKey,
         webRtcEnabled: webRtcEnabled,
       );
-      connection.onDisconnected = _handleConnectionDisconnected;
-
       if (connection.isAgentOnline) {
         return connection.isP2P ? DesktopConnectionStatus.p2p : DesktopConnectionStatus.routed;
       }
@@ -1121,7 +1135,6 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
         return connection.isP2P ? DesktopConnectionStatus.p2p : DesktopConnectionStatus.routed;
       }
 
-      connection.onDisconnected = null;
       await DesktopConnectionManager().release(realm);
       return null;
     } catch (e) {
@@ -1165,7 +1178,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
 
       if (!context.mounted) return;
 
-      final config = _terminalConfig(realm: realm, authId: authId, privateKey: privateKey, status: _connectionStatus);
+      final config = _terminalConfig(realm: realm, authId: authId, privateKey: privateKey);
       final iconColor = DeskconnPalette.of(context).osMint;
 
       if (isDesktopLayout(context)) {
@@ -1216,7 +1229,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
 
       if (!context.mounted) return;
 
-      final config = _terminalConfig(realm: realm, authId: authId, privateKey: privateKey, status: _connectionStatus);
+      final config = _terminalConfig(realm: realm, authId: authId, privateKey: privateKey);
 
       if (isDesktopLayout(context)) {
         final palette = DeskconnPalette.of(context);
@@ -1263,7 +1276,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
 
       if (!context.mounted) return;
 
-      final config = _terminalConfig(realm: realm, authId: authId, privateKey: privateKey, status: _connectionStatus);
+      final config = _terminalConfig(realm: realm, authId: authId, privateKey: privateKey);
 
       if (isDesktopLayout(context)) {
         final palette = DeskconnPalette.of(context);
@@ -1309,7 +1322,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
       }
       if (!context.mounted) return;
 
-      final config = _terminalConfig(realm: realm, authId: authId, privateKey: privateKey, status: _connectionStatus);
+      final config = _terminalConfig(realm: realm, authId: authId, privateKey: privateKey);
       _openMobileApp(
         DesktopAppKind.vpn,
         title: 'VPN',
@@ -1339,7 +1352,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
       }
       if (!context.mounted) return;
 
-      final config = _terminalConfig(realm: realm, authId: authId, privateKey: privateKey, status: _connectionStatus);
+      final config = _terminalConfig(realm: realm, authId: authId, privateKey: privateKey);
       _openMobileApp(
         DesktopAppKind.network,
         title: 'Network',
@@ -1370,7 +1383,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
 
       if (!context.mounted) return;
 
-      final config = _terminalConfig(realm: realm, authId: authId, privateKey: privateKey, status: _connectionStatus);
+      final config = _terminalConfig(realm: realm, authId: authId, privateKey: privateKey);
 
       final palette = DeskconnPalette.of(context);
       final (title, icon, iconColor) = switch (category) {
@@ -1434,7 +1447,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
       }
       if (!context.mounted) return;
 
-      final config = _terminalConfig(realm: realm, authId: authId, privateKey: privateKey, status: _connectionStatus);
+      final config = _terminalConfig(realm: realm, authId: authId, privateKey: privateKey);
       final iconColor = DeskconnPalette.of(context).osWindows;
 
       if (isDesktopLayout(context)) {
@@ -1480,7 +1493,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
 
     try {
       final desktopName = widget.desktop['name']?.toString() ?? 'Desktop';
-      final webRtcEnabled = _connectionStatus == DesktopConnectionStatus.p2p;
+      final webRtcEnabled = defaultWebRtcEnabled;
 
       if (!context.mounted) return;
 
@@ -1547,7 +1560,6 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
     required String realm,
     required String authId,
     required String privateKey,
-    required DesktopConnectionStatus status,
   }) {
     return DesktopSessionLaunchConfig(
       sessionKey: 'terminal:$realm',
@@ -1555,7 +1567,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
       realm: realm,
       authId: authId,
       privateKey: privateKey,
-      webRtcEnabled: status == DesktopConnectionStatus.p2p,
+      webRtcEnabled: defaultWebRtcEnabled,
     );
   }
 
