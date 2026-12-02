@@ -45,8 +45,8 @@ packages:
     dependency: "direct main"
     description:
       path: dart
-      ref: "427d5a9fd8c822425cec1ec9023683b3d25a1494"
-      resolved-ref: "427d5a9fd8c822425cec1ec9023683b3d25a1494"
+      ref: main
+      resolved-ref: "491b1bc4a7f26c585b18b51b5261395af5c4b4fe"
       url: "https://github.com/xconnio/deskconn-app-engine"
     source: git
     version: "0.1.0"
