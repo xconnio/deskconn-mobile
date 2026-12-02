@@ -55,7 +55,7 @@ dependencies:
     git:
       url: https://github.com/xconnio/deskconn-app-engine
       path: dart
-      ref: a0c5e98110878809b204edbe44090d200034379e
+      ref: main
 
 
   crypto: any
