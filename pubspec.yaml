@@ -50,7 +50,12 @@ dependencies:
 
   xterm:
     git: https://github.com/xconnio/xterm.dart
-  xconn: ^0.6.2
+  # Managed direct paths (DirectConfig, session.path) are not on pub.dev yet.
+  xconn:
+    git:
+      url: https://github.com/xconnio/xconn
+      path: bindings/dart
+      ref: 76aa5f19f22503d098de7e7354bdbf753090bb16
   app_engine:
     git:
       url: https://github.com/xconnio/deskconn-app-engine

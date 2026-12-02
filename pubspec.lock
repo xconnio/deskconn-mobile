@@ -1406,11 +1406,12 @@ packages:
   xconn:
     dependency: "direct main"
     description:
-      name: xconn
-      sha256: e2121eefb61f80c812a6d293911b20f2f1b9ba5bdef8bf74b55fa68384ea3326
-      url: "https://pub.dev"
-    source: hosted
-    version: "0.6.6"
+      path: "bindings/dart"
+      ref: "76aa5f19f22503d098de7e7354bdbf753090bb16"
+      resolved-ref: "76aa5f19f22503d098de7e7354bdbf753090bb16"
+      url: "https://github.com/xconnio/xconn"
+    source: git
+    version: "0.6.9"
   xdg_directories:
     dependency: transitive
     description:

@@ -5,12 +5,14 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:xconn/auth.dart';
 import 'package:xconn/quic.dart' as core;
 import 'package:xconn/xconn.dart' as core;
 
 export 'package:xconn/auth.dart';
 export 'package:xconn/serializers.dart';
-export 'package:xconn/xconn.dart' show ApplicationError, Result, Progress, Invocation, Event;
+export 'package:xconn/xconn.dart'
+    show ApplicationError, Result, Progress, Invocation, Event, ConnectionPath, DirectConfig;
 
 class Session {
   Session(this.native, {Future<void> Function()? release}) : _release = release;
@@ -22,6 +24,12 @@ class Session {
   bool isConnected() => native.isConnected;
 
   int get id => native.id;
+
+  /// The path new calls use: the hub until a direct path is up, and again when it drops.
+  Future<core.ConnectionPath> path() => native.path();
+
+  /// Why the last direct negotiation failed, cleared once one succeeds.
+  Future<String?> directError() => native.directError();
 
   void onDisconnect(void Function() callback) => native.onDisconnect(callback);
 
@@ -55,6 +63,18 @@ class Session {
 }
 
 typedef QUICDialerConfig = core.ClientConfig;
+
+/// A client config that also negotiates a direct path to the realm's edge in the
+/// background, if [direct] is set.
+core.ClientConfig clientConfig({
+  required IClientAuthenticator authenticator,
+  required core.Serializer serializer,
+  bool direct = false,
+}) => core.ClientConfig(
+  authenticator: authenticator,
+  serializer: serializer,
+  direct: direct ? const core.DirectConfig() : null,
+);
 
 /// A dedicated connection owns its root session and every associated relay stream.
 class QUICSession extends Session {
