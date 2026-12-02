@@ -57,6 +57,14 @@ class QUICConnectionManager {
         );
   }
 
+  static QUICDialerConfig _withoutDirect(QUICDialerConfig config) => config.direct == null
+      ? config
+      : QUICDialerConfig(
+          authenticator: config.authenticator,
+          serializer: config.serializer,
+          keepAliveInterval: config.keepAliveInterval,
+        );
+
   // Coalesces concurrent callers into a single in-flight connect instead of
   // racing separate connectQUIC() calls, whose last-writer-wins assignment
   // to _root would silently orphan whichever session lost the race.
@@ -67,7 +75,8 @@ class QUICConnectionManager {
     attempt = () async {
       try {
         final newRoot = await _withRetry(
-          () => connectQUIC(DeskconnConfig.quicAddr, realm, config).timeout(
+          // The root is shared: only the realm sessions opened on it negotiate a direct path.
+          () => connectQUIC(DeskconnConfig.quicAddr, realm, _withoutDirect(config)).timeout(
             const Duration(seconds: 15),
             onTimeout: () => throw TimeoutException('QUIC root connect did not complete', const Duration(seconds: 15)),
           ),
