@@ -55,11 +55,11 @@ void main() {
       final serverCandidates = Completer<void>();
       final outbound = await observer.subscribe('to-provider', (_) {
         if (!clientCandidates.isCompleted) clientCandidates.complete();
-      }).execute();
+      });
       addTearDown(outbound.unsubscribe);
       final inbound = await observer.subscribe('to-client', (_) {
         if (!serverCandidates.isCompleted) serverCandidates.complete();
-      }).execute();
+      });
       addTearDown(inbound.unsubscribe);
       final peer = await rtc.connectWAMP(
         rtc.ClientConfig(
