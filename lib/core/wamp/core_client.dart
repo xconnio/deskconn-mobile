@@ -30,18 +30,18 @@ class Session {
     List<dynamic>? args,
     Map<String, dynamic>? kwargs,
     Map<String, dynamic>? options,
-  }) => native.call(uri).args(args ?? []).kwargs(kwargs ?? {}).options(options ?? {}).execute();
+  }) => native.call(uri).args(args ?? []).kwargs(kwargs ?? {}).options(options ?? {});
 
   Future<core.Result> callProgress(String uri, Function(core.Result) receiver, {List<dynamic>? args}) =>
       native.callProgress(uri, receiver, args: args);
 
   Future<RPCByteStream> openRPCStream(String procedure, {bool input = false}) async {
     if (!input) {
-      final result = await native.call(procedure).execute();
+      final result = await native.call(procedure);
       return RPCByteStream(await result.argStream(1));
     }
     final offered = await native.offerStream();
-    final completion = native.call(procedure).arg(null).arg(offered.reference).execute();
+    final completion = native.call(procedure).arg(null).arg(offered.reference).send();
     return RPCByteStream(offered.stream, completion: completion);
   }
 
