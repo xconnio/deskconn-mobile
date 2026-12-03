@@ -53,6 +53,7 @@ class DesktopPageHandle {
   VoidCallback? openRecents;
   VoidCallback? openMachines;
   VoidCallback? openSettings;
+  VoidCallback? retryConnection;
   final ValueNotifier<bool> appOpen = ValueNotifier(false);
   final ValueNotifier<DesktopConnectionStatus> status = ValueNotifier(DesktopConnectionStatus.checking);
 
@@ -197,6 +198,7 @@ class _MachinePagerState extends State<MachinePager> {
                       status: current.status.value,
                       name: _desktops[_page]['name']?.toString() ?? '',
                       onWallpaper: true,
+                      onRetry: current.retryConnection,
                     ),
                   ),
                 Positioned(
@@ -288,6 +290,8 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
 
   String? get _realm => widget.desktop['realm']?.toString();
 
+  StreamSubscription<void>? _networkSubscription;
+
   @override
   void initState() {
     super.initState();
@@ -298,17 +302,25 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
     unawaited(_loadDockAutoHide());
     unawaited(_loadLauncherOrder());
     ConnectivityService().addListener(_handleConnectivityChanged);
+    _networkSubscription = ConnectivityService().onNetworkChanged.listen((_) => _handleNetworkChanged());
     DesktopConnectionManager().reconnectingRealms.addListener(_handleReconnecting);
     WidgetsBinding.instance.addObserver(this);
     final handle = widget.handle;
     if (handle != null) {
       handle.openRecents = () => _openRecents(context);
       handle.openMachines = _openMachines;
+      handle.retryConnection = _retryConnectionManually;
       _windowManager.addListener(_syncHandle);
     }
   }
 
   bool _reconnecting = false;
+
+  /// Connect attempts this screen started itself. They also show up in
+  /// reconnectingRealms, but they set the final status themselves, so their
+  /// reconnecting on/off transitions must not trigger another probe (that
+  /// fed back into an endless connect loop while the desktop was offline).
+  int _ownAttempts = 0;
 
   void _handleReconnecting() {
     final realm = _realm;
@@ -316,6 +328,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
     final reconnecting = DesktopConnectionManager().reconnectingRealms.value.contains(realm);
     if (reconnecting == _reconnecting) return;
     _reconnecting = reconnecting;
+    if (_ownAttempts > 0) return;
     if (reconnecting) {
       if (_connectionStatus != DesktopConnectionStatus.checking) {
         setState(() => _connectionStatus = DesktopConnectionStatus.checking);
@@ -324,9 +337,16 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
     }
     final connection = DesktopConnectionManager().get(realm);
     if (connection != null && connection.isAgentOnline) {
+      // The reconnect built a new connection; watch it so a later drop
+      // doesn't leave the status chip green.
+      connection.onDisconnected = _handleConnectionDisconnected;
       setState(
         () => _connectionStatus = connection.isP2P ? DesktopConnectionStatus.p2p : DesktopConnectionStatus.routed,
       );
+    } else {
+      // The manager's reconnect already retried (with a routed fallback) and
+      // failed; settle on offline so the manual retry button is offered.
+      setState(() => _connectionStatus = DesktopConnectionStatus.offline);
     }
   }
 
@@ -370,6 +390,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _networkSubscription?.cancel();
     ConnectivityService().removeListener(_handleConnectivityChanged);
     DesktopConnectionManager().reconnectingRealms.removeListener(_handleReconnecting);
     final realm = _realm;
@@ -391,6 +412,14 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
     if (mounted) unawaited(_probeDesktopConnection());
   }
 
+  /// Only fires on a switch to a network that is up; going offline is
+  /// handled by [_handleConnectivityChanged].
+  void _handleNetworkChanged() {
+    if (!mounted) return;
+    setState(() => _connectionStatus = DesktopConnectionStatus.checking);
+    unawaited(_probeDesktopConnection());
+  }
+
   void _handleConnectivityChanged() {
     if (!mounted) return;
     if (!ConnectivityService().hasConnection) {
@@ -400,6 +429,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
       return;
     }
     if (_connectionStatus == DesktopConnectionStatus.offline) {
+      setState(() => _connectionStatus = DesktopConnectionStatus.checking);
       unawaited(_probeDesktopConnection());
     }
   }
@@ -899,6 +929,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
                           status: _connectionStatus,
                           name: widget.desktop['name']?.toString() ?? '',
                           onWallpaper: true,
+                          onRetry: _retryConnectionManually,
                         ),
                       ),
                     ],
@@ -1034,6 +1065,26 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
   Future<void> _probeDesktopConnection() async {
     final realm = _realm;
 
+    // Check the network first: right after the radio drops, a cached session
+    // can still report connected for a moment and would flip us back to p2p.
+    if (!ConnectivityService().hasConnection) {
+      if (mounted) {
+        setState(() => _connectionStatus = DesktopConnectionStatus.offline);
+      }
+      return;
+    }
+
+    // A network-switch reconnect is in flight: show checking and let
+    // _handleReconnecting settle the final status when it finishes, rather
+    // than trusting a cached session that may not have survived the switch.
+    if (realm != null && DesktopConnectionManager().reconnectingRealms.value.contains(realm)) {
+      _reconnecting = true;
+      if (mounted && _connectionStatus != DesktopConnectionStatus.checking) {
+        setState(() => _connectionStatus = DesktopConnectionStatus.checking);
+      }
+      return;
+    }
+
     final cached = realm == null ? null : DesktopConnectionManager().get(realm);
     if (cached != null && cached.isAgentOnline) {
       cached.onDisconnected = _handleConnectionDisconnected;
@@ -1042,13 +1093,6 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
       }
       unawaited(_refreshWallpaper(cached.session));
       unawaited(_refreshManifestApps(cached.session));
-      return;
-    }
-
-    if (!ConnectivityService().hasConnection) {
-      if (mounted) {
-        setState(() => _connectionStatus = DesktopConnectionStatus.offline);
-      }
       return;
     }
 
@@ -1068,31 +1112,85 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
     }
 
     final status = await _attemptConnection(realm, authId, privateKey, webRtcEnabled);
-    if (mounted) {
-      setState(() => _connectionStatus = status ?? DesktopConnectionStatus.offline);
-    }
     if (status != null) {
+      if (mounted) {
+        setState(() => _connectionStatus = status);
+      }
       final session = DesktopConnectionManager().get(realm)?.session;
       if (session != null) {
         unawaited(_refreshWallpaper(session));
         unawaited(_refreshManifestApps(session));
       }
+      return;
     }
 
-    if (status == null) {
-      unawaited(_retryInBackground(realm, authId, privateKey, webRtcEnabled));
+    if (mounted) {
+      setState(() => _connectionStatus = DesktopConnectionStatus.checking);
+    }
+    unawaited(_retryInBackground(realm, authId, privateKey, webRtcEnabled));
+  }
+
+  bool _manualRetryInFlight = false;
+
+  /// User-triggered retry from the offline chip: drop any cached session and
+  /// connect from scratch, trying direct first and then routed.
+  Future<void> _retryConnectionManually() async {
+    final realm = _realm;
+    if (realm == null || _manualRetryInFlight || !mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (!ConnectivityService().hasConnection) {
+      messenger?.showSnackBar(const SnackBar(content: Text('No internet connection')));
+      return;
+    }
+
+    _manualRetryInFlight = true;
+    setState(() => _connectionStatus = DesktopConnectionStatus.checking);
+    try {
+      final authId = await DeviceIdentity.desktopAuthId();
+      final privateKey = await DeviceIdentity.desktopPrivateKey();
+      DesktopConnectionStatus? status;
+      if (authId != null && privateKey != null) {
+        await DesktopConnectionManager().release(realm);
+        const webRtcEnabled = defaultWebRtcEnabled;
+        status = await _attemptConnection(realm, authId, privateKey, webRtcEnabled);
+        if (status == null && webRtcEnabled && mounted) {
+          status = await _attemptConnection(realm, authId, privateKey, false, remember: false);
+        }
+      }
+      if (!mounted) return;
+      setState(() => _connectionStatus = status ?? DesktopConnectionStatus.offline);
+      if (status == null) return;
+      final session = DesktopConnectionManager().get(realm)?.session;
+      if (session != null) {
+        unawaited(_refreshWallpaper(session));
+        unawaited(_refreshManifestApps(session));
+      }
+    } finally {
+      _manualRetryInFlight = false;
     }
   }
 
   Future<void> _retryInBackground(String realm, String authId, String privateKey, bool webRtcEnabled) async {
-    final status = await _attemptConnection(realm, authId, privateKey, webRtcEnabled);
-    if (status != null && mounted) {
-      setState(() => _connectionStatus = status);
-      final session = DesktopConnectionManager().get(realm)?.session;
-      if (session != null) {
-        unawaited(_refreshWallpaper(session));
-        unawaited(_refreshManifestApps(session));
+    for (var i = 0; i < 2; i++) {
+      await Future.delayed(Duration(milliseconds: 1000 * (i + 1)));
+      if (!mounted) return;
+      if (!ConnectivityService().hasConnection) {
+        setState(() => _connectionStatus = DesktopConnectionStatus.offline);
+        return;
       }
+      final status = await _attemptConnection(realm, authId, privateKey, webRtcEnabled);
+      if (status != null && mounted) {
+        setState(() => _connectionStatus = status);
+        final session = DesktopConnectionManager().get(realm)?.session;
+        if (session != null) {
+          unawaited(_refreshWallpaper(session));
+          unawaited(_refreshManifestApps(session));
+        }
+        return;
+      }
+    }
+    if (mounted) {
+      setState(() => _connectionStatus = DesktopConnectionStatus.offline);
     }
   }
 
@@ -1100,7 +1198,23 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
     String realm,
     String authId,
     String privateKey,
+    bool webRtcEnabled, {
+    bool remember = true,
+  }) async {
+    _ownAttempts++;
+    try {
+      return await _attemptConnectionInner(realm, authId, privateKey, webRtcEnabled, remember);
+    } finally {
+      _ownAttempts--;
+    }
+  }
+
+  Future<DesktopConnectionStatus?> _attemptConnectionInner(
+    String realm,
+    String authId,
+    String privateKey,
     bool webRtcEnabled,
+    bool remember,
   ) async {
     try {
       final connection = await DesktopConnectionManager().acquire(
@@ -1108,6 +1222,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
         authId: authId,
         privateKey: privateKey,
         webRtcEnabled: webRtcEnabled,
+        remember: remember,
       );
       connection.onDisconnected = _handleConnectionDisconnected;
 
@@ -1138,7 +1253,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
 
   Future<bool> _isDesktopAgentOnline(Session session) async {
     try {
-      await DesktopConnectionManager.checkAgentOnline(session, const Duration(seconds: 3));
+      await DesktopConnectionManager.checkAgentOnline(session, const Duration(seconds: 5));
       return true;
     } catch (e) {
       if (e.toString().toLowerCase().contains('wamp.error.no_such_procedure')) {
@@ -1677,7 +1792,12 @@ class _ConnectionStatusChip extends StatelessWidget {
   final String name;
   final bool onWallpaper;
 
-  const _ConnectionStatusChip({required this.status, required this.name, required this.onWallpaper});
+  /// Shown as a refresh button beside the chip, only when the desktop is
+  /// offline while the phone itself has a network (retrying without one
+  /// can't help, and reconnect happens automatically when it returns).
+  final VoidCallback? onRetry;
+
+  const _ConnectionStatusChip({required this.status, required this.name, required this.onWallpaper, this.onRetry});
 
   @override
   Widget build(BuildContext context) {
@@ -1695,43 +1815,82 @@ class _ConnectionStatusChip extends StatelessWidget {
       fontWeight: name.isEmpty ? FontWeight.w600 : FontWeight.w400,
     );
 
+    final retry = onRetry;
+    final showRetry = retry != null && status == DesktopConnectionStatus.offline && ConnectivityService().hasConnection;
+    final background = onWallpaper ? DeskconnOverlay.scrimMedium : colorScheme.surfaceContainerHighest;
+    final borderColor = onWallpaper ? DeskconnOverlay.outline : colorScheme.outlineVariant;
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Center(
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-          decoration: BoxDecoration(
-            color: onWallpaper ? DeskconnOverlay.scrimMedium : colorScheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: onWallpaper ? DeskconnOverlay.outline : colorScheme.outlineVariant),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (status == DesktopConnectionStatus.checking)
-                SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2, color: textColor))
-              else
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
-                ),
-              const SizedBox(width: 6),
-              Text.rich(
-                TextSpan(
-                  children: [
-                    if (name.isNotEmpty)
-                      TextSpan(
-                        text: name,
-                        style: DeskconnText.captionStrong.copyWith(color: textColor),
-                      ),
-                    TextSpan(text: name.isEmpty ? label : ' ($label)', style: statusStyle),
-                  ],
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _chip(textColor, dotColor, label, statusStyle, background, borderColor),
+            if (showRetry) ...[
+              const SizedBox(width: 8),
+              Tooltip(
+                message: 'Retry connection',
+                child: Material(
+                  color: background,
+                  shape: CircleBorder(side: BorderSide(color: borderColor)),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: retry,
+                    child: Padding(
+                      padding: const EdgeInsets.all(5),
+                      child: Icon(Icons.refresh, size: 18, color: textColor, semanticLabel: 'Retry connection'),
+                    ),
+                  ),
                 ),
               ),
             ],
-          ),
+          ],
         ),
+      ),
+    );
+  }
+
+  Widget _chip(
+    Color textColor,
+    Color dotColor,
+    String label,
+    TextStyle statusStyle,
+    Color background,
+    Color borderColor,
+  ) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: borderColor),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (status == DesktopConnectionStatus.checking)
+            SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 2, color: textColor))
+          else
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
+            ),
+          const SizedBox(width: 6),
+          Text.rich(
+            TextSpan(
+              children: [
+                if (name.isNotEmpty)
+                  TextSpan(
+                    text: name,
+                    style: DeskconnText.captionStrong.copyWith(color: textColor),
+                  ),
+                TextSpan(text: name.isEmpty ? label : ' ($label)', style: statusStyle),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

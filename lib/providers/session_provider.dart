@@ -7,6 +7,7 @@ import 'package:deskconn_mobile_app/core/device/cryptosign_keys.dart';
 import 'package:deskconn_mobile_app/core/device/device_identity.dart';
 import 'package:deskconn_mobile_app/core/errors/deskconn_error_messages.dart';
 import 'package:deskconn_mobile_app/core/errors/deskconn_error_mapper.dart';
+import 'package:deskconn_mobile_app/core/network/connectivity_service.dart';
 import 'package:deskconn_mobile_app/core/operation_result.dart';
 import 'package:deskconn_mobile_app/core/wamp/desktop_connection_manager.dart';
 import 'package:deskconn_mobile_app/core/wamp/quic_connection_manager.dart';
@@ -18,6 +19,35 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class SessionProvider extends ChangeNotifier {
   final _client = WampClient();
+  StreamSubscription<void>? _networkSubscription;
+
+  SessionProvider() {
+    _networkSubscription = ConnectivityService().onNetworkChanged.listen((_) => _handleNetworkChanged());
+  }
+
+  @override
+  void dispose() {
+    _networkSubscription?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _handleNetworkChanged() async {
+    if (!loggedIn || standalone != null) return;
+    try {
+      final old = session;
+      session = null;
+      try {
+        await old?.close();
+      } catch (_) {}
+
+      if (ConnectivityService().hasConnection) {
+        await _ensureSession();
+        await loadDesktops();
+      }
+    } catch (e) {
+      debugPrint('SessionProvider network changed reconnect error: $e');
+    }
+  }
 
   Session? session;
   Session? _signInSession;
@@ -398,7 +428,10 @@ class SessionProvider extends ChangeNotifier {
   }
 
   Future<void> loadDesktops() async {
-    if (session == null) return;
+    // Standalone mode has a fixed desktop list. Otherwise reconnect through
+    // _ensureSession even when a network switch left `session` null, so
+    // pull-to-refresh can recover instead of silently doing nothing.
+    if (standalone != null || (session == null && !loggedIn)) return;
 
     desktopsLoading = true;
     notifyListeners();
@@ -407,6 +440,7 @@ class SessionProvider extends ChangeNotifier {
       final s = await _ensureSession();
       final res = await s.call(DeskconnProcedures.desktopList).timeout(DeskconnConfig.callTimeout);
       desktops = res.args.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      error = null;
     } catch (e) {
       error = "Failed to load desktops";
     } finally {
