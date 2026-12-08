@@ -29,11 +29,11 @@ class StandaloneLogin {
   IClientAuthenticator get authenticator =>
       privateKey != null ? CryptoSignAuthenticator(authId, privateKey!) : WAMPCRAAuthenticator(authId, password ?? '');
 
-  Future<QUICSession> connect(String realm) {
+  Future<QUICSession> connect(String realm, {bool direct = false}) {
     return connectQUIC(
       address,
       realm,
-      QUICDialerConfig(authenticator: authenticator, serializer: CBORSerializer()),
+      clientConfig(authenticator: authenticator, serializer: CBORSerializer(), direct: direct),
       certificateFingerprint: certificateFingerprint,
     ).timeout(
       const Duration(seconds: 15),

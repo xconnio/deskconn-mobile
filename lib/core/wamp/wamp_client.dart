@@ -27,10 +27,11 @@ class WampClient {
     required String privateKey,
     required String realm,
     required Serializer serializer,
+    bool direct = false,
   }) async {
     _session = await QUICConnectionManager().openSession(
       realm,
-      QUICDialerConfig(authenticator: CryptoSignAuthenticator(authId, privateKey), serializer: serializer),
+      clientConfig(authenticator: CryptoSignAuthenticator(authId, privateKey), serializer: serializer, direct: direct),
     );
     return _session!;
   }

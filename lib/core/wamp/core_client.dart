@@ -5,12 +5,14 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:xconn/auth.dart';
 import 'package:xconn/quic.dart' as core;
 import 'package:xconn/xconn.dart' as core;
 
 export 'package:xconn/auth.dart';
 export 'package:xconn/serializers.dart';
-export 'package:xconn/xconn.dart' show ApplicationError, Result, Progress, Invocation, Event;
+export 'package:xconn/xconn.dart'
+    show ApplicationError, Result, Progress, Invocation, Event, ConnectionPath, DirectConfig;
 
 class Session {
   Session(this.native, {Future<void> Function()? release}) : _release = release;
@@ -22,6 +24,12 @@ class Session {
   bool isConnected() => native.isConnected;
 
   int get id => native.id;
+
+  /// The path new calls use: the hub until a direct path is up, and again when it drops.
+  Future<core.ConnectionPath> path() => native.path();
+
+  /// Why the last direct negotiation failed, cleared once one succeeds.
+  Future<String?> directError() => native.directError();
 
   void onDisconnect(void Function() callback) => native.onDisconnect(callback);
 
@@ -37,9 +45,13 @@ class Session {
 
   Future<RPCByteStream> openRPCStream(String procedure, {bool input = false}) async {
     if (!input) {
+      // A download takes the call's path, direct when it is up, as with the legacy WebRTC session:
+      // xconn has no way to pin a call to the hub, so a direct path dropping mid-download ends it.
       final result = await native.call(procedure);
       return RPCByteStream(await result.argStream(1));
     }
+    // Offered on the hub: a stream pinned to the direct path would fail if that path dropped
+    // mid-upload, while the hub carries on.
     final offered = await native.offerStream();
     final completion = native.call(procedure).arg(null).arg(offered.reference).send();
     return RPCByteStream(offered.stream, completion: completion);
@@ -55,6 +67,18 @@ class Session {
 }
 
 typedef QUICDialerConfig = core.ClientConfig;
+
+/// A client config that also negotiates a direct path to the realm's edge in the
+/// background, if [direct] is set.
+core.ClientConfig clientConfig({
+  required IClientAuthenticator authenticator,
+  required core.Serializer serializer,
+  bool direct = false,
+}) => core.ClientConfig(
+  authenticator: authenticator,
+  serializer: serializer,
+  direct: direct ? const core.DirectConfig() : null,
+);
 
 /// A dedicated connection owns its root session and every associated relay stream.
 class QUICSession extends Session {

@@ -110,7 +110,8 @@ class _MachineGridState extends State<MachineGrid> {
     if (DesktopConnectionManager().reconnectingRealms.value.contains(realm) || _connectingRealms.contains(realm)) {
       return _RowStatus.connecting;
     }
-    final connection = DesktopConnectionManager().get(realm);
+    // Built on every path change, so it must not drop a dead session before it is disposed.
+    final connection = DesktopConnectionManager().peek(realm);
     if (connection != null && connection.isAgentOnline) {
       return connection.isP2P ? _RowStatus.p2p : _RowStatus.routed;
     }
@@ -126,6 +127,7 @@ class _MachineGridState extends State<MachineGrid> {
     DesktopConnectionManager().reconnectingRealms.addListener(_handleReconnectingChanged);
     DesktopConnectionManager().agentStatusRevision.addListener(_handleReconnectingChanged);
     _networkSubscription = ConnectivityService().onNetworkChanged.listen((_) => _handleNetworkChanged());
+    DesktopConnectionManager().directRealms.addListener(_handleDirectChanged);
   }
 
   @override
@@ -135,11 +137,16 @@ class _MachineGridState extends State<MachineGrid> {
     ConnectivityService().removeListener(_handleConnectivityChanged);
     DesktopConnectionManager().reconnectingRealms.removeListener(_handleReconnectingChanged);
     DesktopConnectionManager().agentStatusRevision.removeListener(_handleReconnectingChanged);
+    DesktopConnectionManager().directRealms.removeListener(_handleDirectChanged);
     _networkSubscription?.cancel();
     super.dispose();
   }
 
   void _handleReconnectingChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _handleDirectChanged() {
     if (mounted) setState(() {});
   }
 
