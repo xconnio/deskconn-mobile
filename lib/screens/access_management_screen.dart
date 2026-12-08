@@ -86,8 +86,10 @@ class _Avatar extends StatelessWidget {
 
 class _InviteDialog extends StatefulWidget {
   final String title;
+  // Only the owner invites admins.
+  final List<String> roles;
 
-  const _InviteDialog({required this.title});
+  const _InviteDialog({required this.title, this.roles = accessRoles});
 
   @override
   State<_InviteDialog> createState() => _InviteDialogState();
@@ -127,7 +129,7 @@ class _InviteDialogState extends State<_InviteDialog> {
           ),
           const SizedBox(height: 16),
           SegmentedButton<String>(
-            segments: [for (final role in accessRoles) ButtonSegment(value: role, label: Text(_capitalize(role)))],
+            segments: [for (final role in widget.roles) ButtonSegment(value: role, label: Text(_capitalize(role)))],
             selected: {_role},
             onSelectionChanged: (value) => setState(() => _role = value.first),
           ),
@@ -294,7 +296,7 @@ class _InvitationsTab extends StatelessWidget {
               itemCount: invites.length,
               itemBuilder: (context, index) {
                 final invite = invites[index];
-                final name = asJson(invite['desktop'])?['name']?.toString() ?? 'A machine';
+                final name = invite['resource_name']?.toString() ?? 'A machine';
                 final role = invite['role']?.toString() ?? 'member';
                 final id = invite['id'].toString();
 
@@ -377,7 +379,7 @@ class _MachineAccessScreenState extends State<MachineAccessScreen> {
     final me = await api.myMachineAccess(id).catchError((Object _) => null);
     final canManage = me?['role'] == 'owner' || me?['role'] == 'admin';
     final results = await Future.wait([api.machineUsers(id), if (canManage) api.machineInvitesOutbox()]);
-    final invites = canManage ? results[1].where((i) => i['desktop_id']?.toString() == id).toList() : <Json>[];
+    final invites = canManage ? results[1].where((i) => i['resource_id']?.toString() == id).toList() : <Json>[];
     final isOwner = me?['role'] == 'owner';
     if (mounted && (canManage != _canManage || isOwner != _isOwner)) {
       setState(() {
@@ -391,7 +393,7 @@ class _MachineAccessScreenState extends State<MachineAccessScreen> {
   Future<void> _invite() async {
     final result = await showDialog<(String, String)>(
       context: context,
-      builder: (_) => const _InviteDialog(title: 'Invite to machine'),
+      builder: (_) => _InviteDialog(title: 'Invite to machine', roles: _isOwner ? accessRoles : const ['member']),
     );
     if (result == null || !mounted) return;
     final (email, role) = result;
@@ -450,15 +452,16 @@ class _MachineAccessScreenState extends State<MachineAccessScreen> {
       itemCount: data.users.length,
       itemBuilder: (_, index) {
         final access = data.users[index];
-        final user = asJson(access['user']);
-        final name = personName(user, access['user_id']);
+        final name = personName(access, access['account_id']);
+        final email = access['email']?.toString() ?? '';
         final role = access['role']?.toString() ?? 'member';
-        final isMe = access['user_id']?.toString() == myId;
-        final editable = data.canManage && role != 'owner' && !isMe;
+        final isMe = access['account_id']?.toString() == myId;
+        // Only the owner changes roles and removes people.
+        final editable = _isOwner && role != 'owner' && !isMe;
         return ListTile(
           leading: _Avatar(name),
           title: Text(isMe ? '$name (you)' : name),
-          subtitle: personEmail(user) == null ? null : Text(personEmail(user)!),
+          subtitle: personEmail(access) == null ? null : Text(personEmail(access)!),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -467,11 +470,15 @@ class _MachineAccessScreenState extends State<MachineAccessScreen> {
                 PopupMenuButton<String>(
                   onSelected: (action) async {
                     final api = _api(context);
-                    final id = access['id'].toString();
                     if (action == 'role') {
                       final next = await _pickRole(context, role);
                       if (next == null || next == role || !mounted) return;
-                      if (await _run(context, () => api.setUserRole(id, next), 'Could not change the role.')) {
+                      final changed = await _run(
+                        context,
+                        () => api.setUserRole(widget.desktopId, email, next),
+                        'Could not change the role.',
+                      );
+                      if (changed) {
                         _refresh();
                       }
                     } else if (await _confirm(
@@ -481,7 +488,11 @@ class _MachineAccessScreenState extends State<MachineAccessScreen> {
                           'Remove',
                         ) &&
                         mounted &&
-                        await _run(context, () => api.revokeUser(id), 'Could not remove access.')) {
+                        await _run(
+                          context,
+                          () => api.revokeUser(widget.desktopId, email),
+                          'Could not remove access.',
+                        )) {
                       _refresh();
                     }
                   },
@@ -504,8 +515,7 @@ class _MachineAccessScreenState extends State<MachineAccessScreen> {
       itemCount: data.invites.length,
       itemBuilder: (_, index) {
         final invite = data.invites[index];
-        final user = asJson(invite['invitee_user']);
-        final name = personName(user, invite['invitee_user_id']);
+        final name = invite['email']?.toString() ?? 'Unknown';
         return ListTile(
           leading: const _Avatar('', icon: Icons.mail_outline),
           title: Text(name),

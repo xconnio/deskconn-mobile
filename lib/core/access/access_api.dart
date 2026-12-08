@@ -42,11 +42,14 @@ class AccessApi {
 
   final CloudCall _call;
 
+  // The list procedures answer with one list, as args[0].
   Future<List<Json>> _list(String procedure, [List<dynamic> args = const []]) async {
     final result = await _call(procedure, args: args);
+    final items = result.isEmpty ? null : result.first;
     return [
-      for (final item in result)
-        if (item is Map) Map<String, dynamic>.from(item),
+      if (items is List)
+        for (final item in items)
+          if (item is Map) Map<String, dynamic>.from(item),
     ];
   }
 
@@ -55,24 +58,28 @@ class AccessApi {
     return result.isEmpty ? null : asJson(result.first);
   }
 
-  Future<Json?> myMachineAccess(String desktopId) => _one('com.deskconn.desktop.access.user.me', [desktopId]);
+  Future<Json?> myMachineAccess(String desktopId) => _one('io.xconn.iam.resource.access.get', [desktopId]);
 
-  Future<List<Json>> machineUsers(String desktopId) => _list('com.deskconn.desktop.access.user.list', [desktopId]);
+  // Each with the person's email and name.
+  Future<List<Json>> machineUsers(String desktopId) => _list('io.xconn.iam.resource.access.list', [desktopId]);
 
-  Future<void> setUserRole(String accessId, String role) =>
-      _call('com.deskconn.desktop.access.user.update', args: [accessId, role]);
+  Future<void> setUserRole(String desktopId, String email, String role) =>
+      _call('io.xconn.iam.resource.access.set', args: [desktopId, email, role]);
 
-  Future<void> revokeUser(String accessId) => _call('com.deskconn.desktop.access.user.revoke', args: [accessId]);
+  Future<void> revokeUser(String desktopId, String email) =>
+      _call('io.xconn.iam.resource.access.revoke', args: [desktopId, email]);
 
   Future<void> inviteToMachine(String desktopId, String email, String role) =>
-      _call('com.deskconn.desktop.invitation.user.create', args: [desktopId, email, role]);
+      _call('io.xconn.iam.resource.invite.create', args: [desktopId, email, role]);
 
-  Future<List<Json>> machineInvitesInbox() => _list('com.deskconn.desktop.invitation.inbox.list');
+  // Each with resource_name, inviter_email and inviter_name.
+  Future<List<Json>> machineInvitesInbox() => _list('io.xconn.iam.resource.invite.received');
 
-  Future<List<Json>> machineInvitesOutbox() => _list('com.deskconn.desktop.invitation.outbox.list');
+  // Each with the invitee's email.
+  Future<List<Json>> machineInvitesOutbox() => _list('io.xconn.iam.resource.invite.sent');
 
   Future<void> respondToMachineInvite(String id, bool accept) =>
-      _call('com.deskconn.desktop.invitation.respond', args: [id, accept ? 'accepted' : 'rejected']);
+      _call('io.xconn.iam.resource.invite.respond', args: [id, accept]);
 
-  Future<void> cancelMachineInvite(String id) => _call('com.deskconn.desktop.invitation.user.cancel', args: [id]);
+  Future<void> cancelMachineInvite(String id) => _call('io.xconn.iam.resource.invite.cancel', args: [id]);
 }

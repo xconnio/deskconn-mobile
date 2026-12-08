@@ -49,8 +49,15 @@ The app defaults to the hosted DeskConn deployment. Connection endpoints, realms
 and registration identity are defined in `lib/core/constants.dart`; they are
 compiled into the app, rather than loaded from a `.env` file.
 
-For self-hosting, update those values to match your Hub and management deployment
-before building. The registration identity is shipped to clients and must have
+To build against another router, such as staging, pass its QUIC address:
+
+```sh
+flutter run --dart-define=DESKCONN_ROUTER=staging-api.deskconn.com:8081
+flutter build apk --dart-define=DESKCONN_ROUTER=staging-api.deskconn.com:8081
+```
+
+For self-hosting, update the other values to match your Hub and management
+deployment before building. The registration identity is shipped to clients and must have
 only the permissions intended for registration. QUIC verifies the server
 certificate against the platform's trusted roots.
 
