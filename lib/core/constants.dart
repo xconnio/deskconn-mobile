@@ -1,7 +1,8 @@
 const bool defaultWebRtcEnabled = true;
 
 class DeskconnConfig {
-  static const String quicAddr = "api.deskconn.com:8081";
+  // The cloud router; another one (staging) with --dart-define=DESKCONN_ROUTER=host:port.
+  static const String quicAddr = String.fromEnvironment("DESKCONN_ROUTER", defaultValue: "api.deskconn.com:8081");
   static const String wampWsUrl = "wss://api.deskconn.com/ws";
   static const String realm = "com.deskconn";
   static const String standaloneRealm = "com.deskconn.standalone";
@@ -14,23 +15,23 @@ class DeskconnConfig {
 }
 
 class DeskconnProcedures {
-  static const String accountCreate = 'com.deskconn.account.create';
-  static const String accountDelete = 'com.deskconn.account.delete';
-  static const String accountGet = 'com.deskconn.account.get';
-  static const String accountLogin = 'com.deskconn.account.login';
-  static const String accountLoginVerify = 'com.deskconn.account.login.verify';
-  static const String accountPasswordForget = 'com.deskconn.account.password.forget';
-  static const String accountPasswordReset = 'com.deskconn.account.password.reset';
-  static const String accountUpdate = 'com.deskconn.account.update';
-  static const String accountVerify = 'com.deskconn.account.verify';
-  static const String accountOtpResend = 'com.deskconn.account.otp.resend';
-  static const String accountPrincipalDelete = 'com.deskconn.account.principal.delete';
-  static const String accountPrincipalRotate = 'com.deskconn.account.principal.rotate';
+  // Accounts and machines are the cloud router's (xconn-iam).
+  static const String accountCreate = 'io.xconn.iam.account.create';
+  static const String accountDelete = 'io.xconn.iam.account.delete';
+  static const String accountGet = 'io.xconn.iam.account.get';
+  static const String accountLogin = 'io.xconn.iam.account.login';
+  static const String accountLoginVerify = 'io.xconn.iam.account.login.verify';
+  static const String accountPasswordForget = 'io.xconn.iam.account.password.forget';
+  static const String accountPasswordReset = 'io.xconn.iam.account.password.reset';
+  static const String accountUpdate = 'io.xconn.iam.account.update';
+  static const String accountVerify = 'io.xconn.iam.account.verify';
+  static const String accountOtpResend = 'io.xconn.iam.account.otp.resend';
+  static const String principalDelete = 'io.xconn.iam.principal.delete';
+  static const String principalList = 'io.xconn.iam.principal.list';
+  static const String principalRotate = 'io.xconn.iam.principal.rotate';
 
-  static const String desktopList = 'com.deskconn.desktop.list';
-  static const String desktopDetach = 'com.deskconn.desktop.detach';
-  static const String deviceCreate = 'com.deskconn.device.create';
-  static const String deviceDelete = 'com.deskconn.device.delete';
+  static const String resourceList = 'io.xconn.iam.resource.list';
+  static const String resourceDelete = 'io.xconn.iam.resource.delete';
 
   static const String deskconndAppIcon = 'com.deskconn.app.icon';
   static const String deskconndAppList = 'com.deskconn.app.list';

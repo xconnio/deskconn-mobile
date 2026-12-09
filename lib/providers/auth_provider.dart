@@ -75,8 +75,13 @@ class AuthProvider extends ChangeNotifier {
         return const AccountVerificationResult.failure(DeskconnErrorMessages.emptyVerificationResponse);
       }
 
-      final principal = Map<String, dynamic>.from(res.args[0] as Map);
-      return AccountVerificationResult.success(principal);
+      // {account, principal}: the principal is the key given with the code.
+      final verified = res.args[0] as Map;
+      final principal = verified['principal'];
+      if (principal is! Map) {
+        return const AccountVerificationResult.failure(DeskconnErrorMessages.emptyVerificationResponse);
+      }
+      return AccountVerificationResult.success(Map<String, dynamic>.from(principal));
     } catch (e) {
       return AccountVerificationResult.failure(
         DeskconnErrorMapper.messageFor(

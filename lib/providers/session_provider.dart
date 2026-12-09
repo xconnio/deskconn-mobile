@@ -69,11 +69,7 @@ class SessionProvider extends ChangeNotifier {
       throw Exception('No stored credentials to reconnect with');
     }
 
-    final newSession = await _client.connectCryptoSign(
-      authId: email,
-      privateKey: privateKey,
-      realm: DeskconnConfig.realm,
-    );
+    final newSession = await _signInStored(email, privateKey);
     session = newSession;
     notifyListeners();
     return newSession;
@@ -345,32 +341,87 @@ class SessionProvider extends ChangeNotifier {
 
   static const _principalRotateThreshold = Duration(days: 5);
 
-  Future<void> _rotatePrincipalIfExpiringSoon(Session s) async {
-    final expiresAt = await DeviceIdentity.principalExpiresAt();
-    if (expiresAt == null) return;
-    if (expiresAt.difference(DateTime.now()) > _principalRotateThreshold) return;
+  Future<Session> _signIn(String email, String privateKey) =>
+      _client.connectCryptoSign(authId: email, privateKey: privateKey, realm: DeskconnConfig.realm);
 
+  Future<int?> _keyExpiry(Session s, String publicKey) async {
     try {
-      final oldPublicKey = await DeviceIdentity.publicKey();
-      if (oldPublicKey == null) return;
+      final res = await s.call(DeskconnProcedures.principalList).timeout(DeskconnConfig.callTimeout);
+      final principals = res.args.isEmpty ? const [] : res.args[0] as List;
+      for (final p in principals) {
+        if (p is Map && p['public_key'] == publicKey) return p['expires_at'] as int?;
+      }
+    } catch (_) {}
+    return null;
+  }
 
-      final newPrivateKey = await CryptoSignKeys.generatePrivateKey();
-      final newPublicKey = await CryptoSignKeys.derivePublicKey(newPrivateKey);
+  /// Renews the key once it's close to expiry, and returns the session to keep. Renewing ends
+  /// the old key's sessions, this one too, possibly before its reply arrives: so the new key
+  /// is kept as pending first, and tried whatever the reply.
+  Future<Session> _rotatePrincipalIfExpiringSoon(Session s, String email) async {
+    final oldPublicKey = await DeviceIdentity.publicKey();
+    if (oldPublicKey == null || await DeviceIdentity.principalCapped()) return s;
+    var expiresAt = await DeviceIdentity.principalExpiresAt();
+    if (expiresAt == null) {
+      // Not known since a renewal whose reply was lost.
+      final millis = await _keyExpiry(s, oldPublicKey);
+      if (millis == null) return s;
+      await DeviceIdentity.setExpiry(millis);
+      expiresAt = DateTime.fromMillisecondsSinceEpoch(millis);
+    }
+    if (expiresAt.difference(DateTime.now()) > _principalRotateThreshold) return s;
 
+    final newPrivateKey = await CryptoSignKeys.generatePrivateKey();
+    final newPublicKey = await CryptoSignKeys.derivePublicKey(newPrivateKey);
+    await DeviceIdentity.savePending(privateKey: newPrivateKey, publicKey: newPublicKey);
+
+    Map? reply;
+    try {
       final res = await s
-          .call(DeskconnProcedures.accountPrincipalRotate, args: [oldPublicKey, newPublicKey])
+          .call(DeskconnProcedures.principalRotate, args: [oldPublicKey, newPublicKey])
           .timeout(DeskconnConfig.callTimeout);
-
-      final newExpiresAt = res.args.isEmpty ? null : (res.args[0] as Map)['expires_at']?.toString();
-
-      await DeviceIdentity.updateKeyPair(privateKey: newPrivateKey, publicKey: newPublicKey, expiresAt: newExpiresAt);
+      reply = res.args.isEmpty ? null : res.args[0] as Map;
+    } on ApplicationError catch (e) {
+      // Refused: nothing changed.
+      debugPrint('Principal rotation refused: $e');
+      await DeviceIdentity.clearPending();
+      return s;
     } catch (e) {
+      debugPrint('Principal rotation got no reply: $e');
+    }
+    Session fresh;
+    try {
+      fresh = await _signIn(email, newPrivateKey);
+    } catch (e) {
+      // Renewed but unreachable now: the next start signs in with the new key. Without a
+      // reply it stays pending, tried if the old key is gone.
+      if (reply != null) await DeviceIdentity.promotePending(expiresAt: reply['expires_at'] as int?);
       debugPrint('Principal rotation failed: $e');
+      return s;
+    }
+    final newExpiresAt = reply != null ? reply['expires_at'] as int? : await _keyExpiry(fresh, newPublicKey);
+    await DeviceIdentity.promotePending(expiresAt: newExpiresAt);
+    s.close().catchError((_) {});
+    return fresh;
+  }
+
+  /// Signs in with the stored key, or with a pending one whose renewal's reply was lost.
+  Future<Session> _signInStored(String email, String privateKey) async {
+    try {
+      return await _signIn(email, privateKey);
+    } catch (e) {
+      final pending = await DeviceIdentity.pending();
+      if (pending == null) rethrow;
+      final s = await _signIn(email, pending.privateKey);
+      await DeviceIdentity.promotePending(expiresAt: await _keyExpiry(s, pending.publicKey));
+      return s;
     }
   }
 
   Future<void> initialize() async {
     _setLoading(true);
+    // Closed if restoring fails after signing in.
+    Session? opened;
 
     try {
       final standaloneLogin = await StandaloneLogin.load();
@@ -390,14 +441,14 @@ class SessionProvider extends ChangeNotifier {
         final email = await DeviceIdentity.lastEmail();
 
         if (privateKey != null && email != null) {
-          session = await _client.connectCryptoSign(authId: email, privateKey: privateKey, realm: DeskconnConfig.realm);
+          final signedIn = opened = await _signInStored(email, privateKey);
 
-          final res = await session!.call(DeskconnProcedures.accountGet).timeout(DeskconnConfig.callTimeout);
+          final res = await signedIn.call(DeskconnProcedures.accountGet).timeout(DeskconnConfig.callTimeout);
           if (res.args.isEmpty) throw Exception("Empty account");
 
           account = Map<String, dynamic>.from(res.args[0] as Map);
 
-          await _rotatePrincipalIfExpiringSoon(session!);
+          session = opened = await _rotatePrincipalIfExpiringSoon(signedIn, email);
 
           await loadDesktops();
 
@@ -408,6 +459,7 @@ class SessionProvider extends ChangeNotifier {
       }
     } catch (e) {
       debugPrint('Session restore failed: $e');
+      opened?.close().catchError((_) {});
       session = null;
       account = null;
       desktops.clear();
@@ -438,8 +490,9 @@ class SessionProvider extends ChangeNotifier {
 
     try {
       final s = await _ensureSession();
-      final res = await s.call(DeskconnProcedures.desktopList).timeout(DeskconnConfig.callTimeout);
-      desktops = res.args.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      final res = await s.call(DeskconnProcedures.resourceList).timeout(DeskconnConfig.callTimeout);
+      final machines = res.args.isEmpty ? const [] : res.args[0] as List;
+      desktops = machines.map((e) => Map<String, dynamic>.from(e as Map)).toList();
       error = null;
     } catch (e) {
       error = "Failed to load desktops";
@@ -451,7 +504,7 @@ class SessionProvider extends ChangeNotifier {
 
   Future<void> deleteDesktop(Map<String, dynamic> desktop) async {
     final s = await _ensureSession();
-    await s.call(DeskconnProcedures.desktopDetach, args: [desktop['authid']]).timeout(DeskconnConfig.callTimeout);
+    await s.call(DeskconnProcedures.resourceDelete, args: [desktop['id']]).timeout(DeskconnConfig.callTimeout);
     final realm = desktop['realm']?.toString();
     if (realm != null) await DesktopConnectionManager().release(realm);
     desktops = desktops.where((d) => d['id'] != desktop['id']).toList();
@@ -473,7 +526,7 @@ class SessionProvider extends ChangeNotifier {
       if (publicKey != null) {
         try {
           await session
-              ?.call(DeskconnProcedures.accountPrincipalDelete, args: [publicKey])
+              ?.call(DeskconnProcedures.principalDelete, kwargs: {'public_key': publicKey})
               .timeout(DeskconnConfig.callTimeout);
         } catch (_) {}
       }
