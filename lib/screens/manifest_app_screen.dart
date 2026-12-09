@@ -83,18 +83,32 @@ class ManifestFileCache {
   };
 }
 
-/// Lists the desktop's apps once.
-Future<DesktopApps> listDesktopApps(Session session) async {
-  final result = await session.call(DeskconnProcedures.deskconndCapabilitiesList).timeout(DeskconnConfig.callTimeout);
-  return parseDesktopApps(result.args.first);
-}
+/// Lists the desktop's apps once. The list is end-to-end encrypted.
+Future<DesktopApps> listDesktopApps(Session session) async =>
+    parseDesktopApps(await SessionEncryption.deskconnd(session).call(DeskconnProcedures.deskconndCapabilitiesList));
 
 /// Calls [onChange] with the desktop's apps now and whenever they change, until the desktop
-/// ends the watch (it does after a while, or when [session] goes away).
+/// ends the watch (it does after a while, or when [session] goes away). Each update is
+/// encrypted with the keys deskconnd had for [session] when the watch started.
 Future<void> watchDesktopApps(Session session, void Function(DesktopApps apps) onChange) async {
-  await session.callProgress(DeskconnProcedures.deskconndCapabilitiesWatch, (result) {
-    if (result.args.isNotEmpty) onChange(parseDesktopApps(result.args.first));
-  });
+  final sessionEncryption = SessionEncryption.deskconnd(session);
+  for (var attempt = 0; ; attempt++) {
+    final encryption = await sessionEncryption.keys();
+    try {
+      await session.callProgress(DeskconnProcedures.deskconndCapabilitiesWatch, (result) {
+        if (result.args.isEmpty) return;
+        onChange(parseDesktopApps(jsonDecode(utf8.decode(encryption.decrypt(coerceBytes(result.args.first))))));
+      });
+      return;
+    } catch (e) {
+      // The desktop no longer has these keys: exchange again and retry once.
+      if (attempt == 0 && isKeysRejectedError(e)) {
+        sessionEncryption.invalidate(encryption);
+        continue;
+      }
+      rethrow;
+    }
+  }
 }
 
 class ManifestAppScreen extends StatelessWidget {
