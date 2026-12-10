@@ -1407,10 +1407,10 @@ packages:
     dependency: "direct main"
     description:
       name: xconn
-      sha256: "3dd0c4f9a42d0f9a83ebba903d2d6bd1a0a6d94c770a5eb294fa0430cd121ddd"
+      sha256: "4c6f52e9ebfb072f15da2f77cae048c50d8c90ef71081f7f73e387b7c16566ab"
       url: "https://pub.dev"
     source: hosted
-    version: "0.7.0"
+    version: "0.9.1"
   xdg_directories:
     dependency: transitive
     description:

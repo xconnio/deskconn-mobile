@@ -11,8 +11,7 @@ import 'package:xconn/xconn.dart' as core;
 
 export 'package:xconn/auth.dart';
 export 'package:xconn/serializers.dart';
-export 'package:xconn/xconn.dart'
-    show ApplicationError, Result, Progress, Invocation, Event, ConnectionPath, DirectConfig;
+export 'package:xconn/xconn.dart' show ApplicationError, Result, Invocation, Event, ConnectionPath, DirectConfig;
 
 class Session {
   Session(this.native, {Future<void> Function()? release}) : _release = release;
@@ -40,8 +39,17 @@ class Session {
     Map<String, dynamic>? options,
   }) => native.call(uri).args(args ?? []).kwargs(kwargs ?? {}).options(options ?? {});
 
-  Future<core.Result> callProgress(String uri, Function(core.Result) receiver, {List<dynamic>? args}) =>
-      native.callProgress(uri, receiver, args: args);
+  /// Hands each progressive result to [receiver], awaiting it, and returns the final result.
+  Future<core.Result> callProgress(String uri, Function(core.Result) receiver, {List<dynamic>? args}) async {
+    final call = await native.call(uri).args(args ?? []).stream();
+    await for (final result in call.results()) {
+      if (result.details["progress"] != true) {
+        return result;
+      }
+      await Future.sync(() => receiver(result));
+    }
+    throw StateError("$uri ended without a final result");
+  }
 
   Future<RPCByteStream> openRPCStream(String procedure, {bool input = false}) async {
     if (!input) {
