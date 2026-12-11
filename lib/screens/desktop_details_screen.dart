@@ -288,6 +288,11 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
   Map<String, bool> _capabilities = const {};
   Session? _appsWatchSession;
   StreamSubscription<String>? _disconnects;
+  StreamSubscription<String>? _userDisconnects;
+
+  /// Set when the user disconnected from the notification: the screen stays
+  /// offline instead of reconnecting by itself, until the user retries.
+  bool _userDisconnected = false;
 
   String? get _realm => widget.desktop['realm']?.toString();
 
@@ -308,6 +313,11 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
     DesktopConnectionManager().directRealms.addListener(_handleDirectChanged);
     _disconnects = DesktopConnectionManager().disconnects.listen((realm) {
       if (realm == _realm) _handleConnectionDisconnected();
+    });
+    _userDisconnects = DesktopConnectionManager().userDisconnects.listen((realm) {
+      if (realm != _realm || !mounted) return;
+      _userDisconnected = true;
+      setState(() => _connectionStatus = DesktopConnectionStatus.offline);
     });
     WidgetsBinding.instance.addObserver(this);
     final handle = widget.handle;
@@ -398,6 +408,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed || _connectionStatus != DesktopConnectionStatus.offline) return;
+    if (_userDisconnected) return;
     unawaited(_probeDesktopConnection());
   }
 
@@ -409,6 +420,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
     DesktopConnectionManager().reconnectingRealms.removeListener(_handleReconnecting);
     DesktopConnectionManager().directRealms.removeListener(_handleDirectChanged);
     unawaited(_disconnects?.cancel());
+    unawaited(_userDisconnects?.cancel());
     _windowManager.dispose();
     for (final image in _appSnapshots.values) {
       image.dispose();
@@ -429,7 +441,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
   /// Only fires on a switch to a network that is up; going offline is
   /// handled by [_handleConnectivityChanged].
   void _handleNetworkChanged() {
-    if (!mounted) return;
+    if (!mounted || _userDisconnected) return;
     setState(() => _connectionStatus = DesktopConnectionStatus.checking);
     unawaited(_probeDesktopConnection());
   }
@@ -442,7 +454,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
       }
       return;
     }
-    if (_connectionStatus == DesktopConnectionStatus.offline) {
+    if (_connectionStatus == DesktopConnectionStatus.offline && !_userDisconnected) {
       setState(() => _connectionStatus = DesktopConnectionStatus.checking);
       unawaited(_probeDesktopConnection());
     }
@@ -1157,6 +1169,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
     }
 
     _manualRetryInFlight = true;
+    _userDisconnected = false;
     setState(() => _connectionStatus = DesktopConnectionStatus.checking);
     try {
       final authId = await DeviceIdentity.desktopAuthId();

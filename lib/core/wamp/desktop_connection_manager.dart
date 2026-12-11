@@ -104,10 +104,41 @@ class DesktopConnectionManager {
   /// The realms whose connection dropped unexpectedly, so screens can show it and connect again.
   Stream<String> get disconnects => _disconnects.stream;
 
+  final StreamController<String> _userDisconnects = StreamController.broadcast();
+
+  /// The realms the user disconnected on purpose: screens show them offline
+  /// and leave reconnecting to the user.
+  Stream<String> get userDisconnects => _userDisconnects.stream;
+
+  /// Closes every desktop session the user has open, e.g. from the
+  /// notification's Disconnect action.
+  Future<void> disconnectAll() async {
+    for (final realm in Set.of(activeRealms.value)) {
+      await release(realm);
+      _userDisconnects.add(realm);
+    }
+  }
+
   @visibleForTesting
-  void cacheConnection(String realm, DesktopConnection connection) => _connections['session:$realm'] = connection;
+  void cacheConnection(String realm, DesktopConnection connection) {
+    _connections['session:$realm'] = connection;
+    _publishActive();
+  }
 
   final ValueNotifier<Set<String>> reconnectingRealms = ValueNotifier(const {});
+
+  /// The realms with a live desktop session, or one being restored after a
+  /// network switch: while any is here, the foreground service keeps it open.
+  final ValueNotifier<Set<String>> activeRealms = ValueNotifier(const {});
+
+  void _publishActive() {
+    final realms = {
+      for (final key in _connections.keys)
+        if (key.startsWith('session:')) key.substring('session:'.length),
+      ...reconnectingRealms.value,
+    };
+    if (!setEquals(realms, activeRealms.value)) activeRealms.value = realms;
+  }
 
   /// The realms whose new calls currently take a direct path, so screens can show it.
   final ValueNotifier<Set<String>> directRealms = ValueNotifier(const {});
@@ -137,6 +168,7 @@ class DesktopConnectionManager {
       ..._activeReconnectingRealms,
     };
     if (!setEquals(realms, reconnectingRealms.value)) reconnectingRealms.value = realms;
+    _publishActive();
   }
 
   static const _webRtcDisposeCooldown = Duration(seconds: 3);
@@ -292,6 +324,7 @@ class DesktopConnectionManager {
 
     _connections[key] = connection;
     _everConnectedRealms.add(key);
+    _publishActive();
     _log('session cached realm=$realm p2p=${connection.isP2P} active=${_connections.length}');
 
     connection.session.onDisconnect(() {
@@ -693,6 +726,7 @@ class DesktopConnectionManager {
   }) async {
     if (_connections[key] != connection) return;
     _connections.remove(key);
+    _publishActive();
     final realm = key.startsWith('session:') ? key.substring('session:'.length) : key;
     _log('$reason realm=$realm p2p=${connection.isP2P} active=${_connections.length}');
     _setAgentOnline(connection, false);
@@ -716,6 +750,7 @@ class DesktopConnectionManager {
       _everConnectedRealms.remove(key);
     }
     final connection = _connections.remove(key);
+    _publishActive();
     if (connection != null) {
       _log('release realm=$realm p2p=${connection.isP2P} remaining=${_connections.length}');
       _setAgentOnline(connection, false);
@@ -736,6 +771,7 @@ class DesktopConnectionManager {
           // Already dropped (and disposed) by the time it connected: nothing is left to release.
           if (_connections[key] != pendingConnection) return;
           _connections.remove(key);
+          _publishActive();
           pendingConnection.isAgentOnline = false;
           pendingConnection.isP2P = false;
           _setDirect(realm, false);

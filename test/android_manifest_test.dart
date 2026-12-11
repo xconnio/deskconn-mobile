@@ -27,6 +27,16 @@ void main() {
     expect(manifest, contains('android.permission.CHANGE_NETWORK_STATE'));
   });
 
+  test('media permissions merged in by plugins are removed', () {
+    for (final permission in ['READ_MEDIA_IMAGES', 'READ_MEDIA_VIDEO', 'READ_MEDIA_AUDIO', 'READ_EXTERNAL_STORAGE']) {
+      expect(
+        manifest,
+        contains('<uses-permission android:name="android.permission.$permission" tools:node="remove" />'),
+        reason: '$permission must be stripped from the merged manifest',
+      );
+    }
+  });
+
   test('the Dart service configuration matches the manifest type', () {
     expect(serviceConfig, contains('AndroidForegroundType.connectedDevice'));
   });

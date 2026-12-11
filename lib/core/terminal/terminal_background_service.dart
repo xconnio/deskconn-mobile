@@ -1,8 +1,12 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
+
+import '../wamp/desktop_connection_manager.dart';
+import 'terminal_registry.dart';
 
 // flutter_background_service only has an Android/iOS implementation — every
 // entry point here is a no-op elsewhere instead of throwing.
@@ -40,7 +44,7 @@ Future<void> initializeDesktopSessionBackgroundService() async {
       isForegroundMode: false,
       notificationChannelId: _kNotifChannelId,
       initialNotificationTitle: 'Deskconn',
-      initialNotificationContent: 'Deskconn is running',
+      initialNotificationContent: 'Connected to your desktop',
       foregroundServiceNotificationId: _kNotifId,
       foregroundServiceTypes: [AndroidForegroundType.connectedDevice],
     ),
@@ -48,10 +52,105 @@ Future<void> initializeDesktopSessionBackgroundService() async {
   );
 }
 
-Future<void> promoteBackgroundService() async {
-  if (!_backgroundServiceSupported) return;
-  final service = FlutterBackgroundService();
+/// Runs the connectedDevice foreground service only while a desktop session
+/// is live (see [DesktopConnectionManager.activeRealms]), so the connection to
+/// the user's desktop survives the app going to the background, and stops it
+/// once the last session closes.
+class DesktopSessionForeground {
+  DesktopSessionForeground._();
+  static final instance = DesktopSessionForeground._();
 
+  /// Grace period before stopping, so a session dropped and restored by a
+  /// network switch doesn't stop the service and then fail to restart it from
+  /// the background, where Android refuses to start foreground services.
+  static const _stopDelay = Duration(seconds: 5);
+
+  /// Resolves a realm to the desktop's name for the notification.
+  String? Function(String realm)? desktopName;
+
+  bool _started = false;
+  bool _running = false;
+  Timer? _stopTimer;
+  Future<void> _queue = Future.value();
+
+  void start() {
+    if (!_backgroundServiceSupported || _started) return;
+    _started = true;
+    const MethodChannel(_kAppNotificationChannel).setMethodCallHandler((call) async {
+      if (call.method == 'disconnect') await disconnect();
+    });
+    DesktopConnectionManager().activeRealms.addListener(_onChanged);
+    _onChanged();
+  }
+
+  /// Refreshes the notification text, e.g. once desktop names have loaded.
+  void refresh() {
+    if (_running) _enqueue(_show);
+  }
+
+  /// Ends every desktop session and stops the service right away.
+  Future<void> disconnect() async {
+    final manager = DesktopConnectionManager();
+    final realms = Set.of(manager.activeRealms.value);
+    // Disconnect first: closing a terminal releases its realm too, which would
+    // leave disconnectAll nothing to report to the screens showing it.
+    await manager.disconnectAll();
+    for (final realm in realms) {
+      TerminalRegistry().closeTerminal(realm);
+    }
+    _stopTimer?.cancel();
+    _stopTimer = null;
+    _enqueue(_stop);
+  }
+
+  void _onChanged() {
+    final active = DesktopConnectionManager().activeRealms.value.isNotEmpty;
+    if (active) {
+      _stopTimer?.cancel();
+      _stopTimer = null;
+      _enqueue(_running ? _show : _promote);
+    } else if (_running && _stopTimer == null) {
+      _stopTimer = Timer(_stopDelay, () {
+        _stopTimer = null;
+        if (DesktopConnectionManager().activeRealms.value.isEmpty) _enqueue(_stop);
+      });
+    }
+  }
+
+  void _enqueue(Future<void> Function() step) {
+    _queue = _queue.then((_) => step()).catchError((Object e) => debugPrint('DesktopSessionForeground: $e'));
+  }
+
+  Future<void> _promote() async {
+    if (DesktopConnectionManager().activeRealms.value.isEmpty) return;
+    final service = FlutterBackgroundService();
+    if (!await service.isRunning()) await service.startService();
+    await _awaitPromoted(service);
+    _running = true;
+    await _show();
+  }
+
+  Future<void> _stop() async {
+    if (DesktopConnectionManager().activeRealms.value.isNotEmpty) return;
+    _running = false;
+    FlutterBackgroundService().invoke('stopService');
+    await _invokeNative('hide');
+  }
+
+  Future<void> _show() async {
+    final realms = DesktopConnectionManager().activeRealms.value;
+    if (realms.isEmpty) return;
+    await _invokeNative('show', {'text': _describe(realms)});
+  }
+
+  String _describe(Set<String> realms) {
+    final names = {for (final realm in realms) desktopName?.call(realm) ?? 'your desktop'}.toList()..sort();
+    if (names.length == 1) return 'Connected to ${names.single}';
+    return 'Connected to ${names.length} desktops';
+  }
+}
+
+Future<void> _awaitPromoted(FlutterBackgroundService service) async {
   for (var attempt = 0; attempt < 10 && !await service.isRunning(); attempt++) {
     await Future.delayed(const Duration(milliseconds: 300));
   }
@@ -61,18 +160,9 @@ Future<void> promoteBackgroundService() async {
   await promoted;
 }
 
-Future<void> showAppNotification() async {
-  if (!_backgroundServiceSupported) return;
-
+Future<void> _invokeNative(String method, [Object? args]) async {
   try {
-    await const MethodChannel(_kAppNotificationChannel).invokeMethod('show');
-  } catch (_) {}
-}
-
-Future<void> hideAppNotification() async {
-  if (!_backgroundServiceSupported) return;
-  try {
-    await const MethodChannel(_kAppNotificationChannel).invokeMethod('hide');
+    await const MethodChannel(_kAppNotificationChannel).invokeMethod(method, args);
   } catch (_) {}
 }
 
