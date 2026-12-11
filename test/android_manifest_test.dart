@@ -28,12 +28,7 @@ void main() {
   });
 
   test('media permissions merged in by plugins are removed', () {
-    for (final permission in [
-      'READ_MEDIA_IMAGES',
-      'READ_MEDIA_VIDEO',
-      'READ_MEDIA_AUDIO',
-      'READ_EXTERNAL_STORAGE',
-    ]) {
+    for (final permission in ['READ_MEDIA_IMAGES', 'READ_MEDIA_VIDEO', 'READ_MEDIA_AUDIO', 'READ_EXTERNAL_STORAGE']) {
       expect(
         manifest,
         contains('<uses-permission android:name="android.permission.$permission" tools:node="remove" />'),
