@@ -133,7 +133,7 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, notifChannel)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "show" -> { showNotification(); result.success(null) }
+                    "show" -> { showNotification(call.argument<String>("text") ?: "Connected to your desktop"); result.success(null) }
                     "hide" -> { hideNotification(); result.success(null) }
                     else -> result.notImplemented()
                 }
@@ -217,7 +217,7 @@ class MainActivity : FlutterActivity() {
     ) {
         if (requestCode == notifId) {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                showNotification()
+                AppNotification.reshow(this)
             }
             super.onRequestPermissionsResult(requestCode, permissions, grantResults)
             return
@@ -439,13 +439,13 @@ class MainActivity : FlutterActivity() {
 
     private fun ensureNotificationChannel() = AppNotification.ensureChannel(this)
 
-    private fun showNotification() {
+    private fun showNotification(text: String) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notifId)
         }
-        AppNotification.show(this)
+        AppNotification.show(this, text)
     }
 
     private fun hideNotification() = AppNotification.hide(this)

@@ -1,65 +1,58 @@
-import 'dart:convert';
 import 'dart:io';
-import 'package:http/http.dart' as http;
-import 'package:package_info_plus/package_info_plus.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:open_filex/open_filex.dart';
 
-const bool kUpdateCheckEnabled = false;
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:in_app_update/in_app_update.dart';
 
+/// Offers Play Store updates through Google Play's in-app update flow: Play
+/// downloads and installs them, so the app never handles an APK itself.
+///
+/// Only works when the app was installed from Play; anywhere else (debug
+/// builds, sideloaded APKs, iOS) the check finds nothing and stays silent.
 class UpdateService {
-  static const String repoUrl = 'https://api.github.com/repos/xconnio/deskconn-mobile-app/releases/latest';
+  /// Releases given this priority or higher in Play Console block the app
+  /// until updated; lower ones download in the background.
+  static const int immediatePriority = 4;
 
-  Future<Map<String, dynamic>?> checkForUpdate() async {
-    if (!kUpdateCheckEnabled) return null;
+  /// Checks Play for a newer version and starts the update. [messenger] shows
+  /// the "restart to update" prompt once a background download finishes.
+  Future<void> checkForUpdate(ScaffoldMessengerState? Function() messenger) async {
+    if (kIsWeb || !Platform.isAndroid) return;
     try {
-      final response = await http.get(Uri.parse(repoUrl));
-      if (response.statusCode != 200) return null;
+      final info = await InAppUpdate.checkForUpdate();
 
-      final data = json.decode(response.body);
-      final latestTagName = data['tag_name'] as String;
-      final latestBuild = int.tryParse(latestTagName.replaceAll(RegExp(r'^v'), ''));
-      if (latestBuild == null) return null;
-
-      final packageInfo = await PackageInfo.fromPlatform();
-      final currentBuild = int.tryParse(packageInfo.buildNumber) ?? 0;
-
-      if (latestBuild > currentBuild) {
-        return {'version': latestTagName, 'notes': data['body'] ?? '', 'apkUrl': _getApkUrl(data)};
+      // Downloaded on an earlier run but never installed.
+      if (info.installStatus == InstallStatus.downloaded) {
+        _promptRestart(messenger());
+        return;
       }
-    } catch (_) {}
-    return null;
+      if (info.updateAvailability != UpdateAvailability.updateAvailable) return;
+
+      if (info.updatePriority >= immediatePriority && info.immediateUpdateAllowed) {
+        await InAppUpdate.performImmediateUpdate();
+        return;
+      }
+      if (!info.flexibleUpdateAllowed) return;
+      // Play asks the user first; the future completes once the download is done.
+      final result = await InAppUpdate.startFlexibleUpdate();
+      if (result == AppUpdateResult.success) _promptRestart(messenger());
+    } catch (e) {
+      debugPrint('Play update check failed: $e');
+    }
   }
 
-  String? _getApkUrl(Map<String, dynamic> releaseData) {
-    final List assets = releaseData['assets'] ?? [];
-    final apkAsset = assets.firstWhere((asset) => (asset['name'] as String).endsWith('.apk'), orElse: () => null);
-    return apkAsset?['browser_download_url'];
-  }
-
-  Future<void> downloadAndInstall(String url, Function(double) onProgress) async {
-    final dir = (await getExternalStorageDirectory()) ?? await getTemporaryDirectory();
-    final filePath = '${dir.path}/update.apk';
-    final file = File(filePath);
-
-    final client = http.Client();
-    final request = http.Request('GET', Uri.parse(url));
-    final response = await client.send(request);
-    final totalBytes = response.contentLength ?? 0;
-    int receivedBytes = 0;
-
-    final sink = file.openWrite();
-    await response.stream.listen((chunk) {
-      receivedBytes += chunk.length;
-      if (totalBytes > 0) {
-        onProgress(receivedBytes / totalBytes);
-      }
-      sink.add(chunk);
-    }).asFuture();
-    await sink.close();
-    client.close();
-
-    // Launch Android Package Installer
-    await OpenFilex.open(filePath, type: 'application/vnd.android.package-archive');
+  void _promptRestart(ScaffoldMessengerState? messenger) {
+    messenger?.showSnackBar(
+      SnackBar(
+        content: const Text('A new version of Deskconn is ready.'),
+        duration: const Duration(days: 1),
+        action: SnackBarAction(
+          label: 'Restart',
+          onPressed: () => InAppUpdate.completeFlexibleUpdate().catchError((Object e) {
+            debugPrint('Play update install failed: $e');
+          }),
+        ),
+      ),
+    );
   }
 }

@@ -6,6 +6,6 @@ import android.content.Intent
 
 class NotificationDismissedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        AppNotification.show(context)
+        AppNotification.reshow(context)
     }
 }

@@ -12,6 +12,10 @@ object AppNotification {
     const val ID = 1107
     const val CHANNEL_ID = "deskconn_session_v2"
 
+    // Set while a desktop session is open, so a swiped-away notification comes
+    // back only while there is a session for it to describe.
+    @Volatile private var activeText: String? = null
+
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -31,7 +35,8 @@ object AppNotification {
         }
     }
 
-    fun show(context: Context) {
+    fun show(context: Context, text: String) {
+        activeText = text
         ensureChannel(context)
         val closePi = PendingIntent.getBroadcast(
             context, 0,
@@ -53,19 +58,25 @@ object AppNotification {
         val n = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_bg_service_small)
             .setContentTitle("Deskconn")
-            .setContentText("Deskconn is running")
+            .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setAutoCancel(false)
             .setSilent(true)
             .setContentIntent(openPi)
             .setDeleteIntent(deletePi)
-            .addAction(0, "Close", closePi)
+            .addAction(0, "Disconnect", closePi)
             .build()
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(ID, n)
     }
 
+    /** Shows the notification again if a session is still open. */
+    fun reshow(context: Context) {
+        activeText?.let { show(context, it) }
+    }
+
     fun hide(context: Context) {
+        activeText = null
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(ID)
     }
 }

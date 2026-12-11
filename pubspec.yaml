@@ -68,7 +68,6 @@ dependencies:
   package_info_plus: ^10.2.2
   http: ^1.2.0
   url_launcher: ^6.3.2
-  open_filex: ^5.0.0
   pro_image_editor: 14.20.0
   share_plus: 13.3.1
   firebase_core: ^5.1.0
@@ -76,6 +75,7 @@ dependencies:
   re_editor: ^0.10.0
   re_highlight: ^0.0.3
   diff_match_patch: ^0.4.1
+  in_app_update: ^5.0.0
 
 dev_dependencies:
   flutter_test:

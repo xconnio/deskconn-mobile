@@ -28,13 +28,12 @@ import 'package:firebase_crashlytics/firebase_crashlytics.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:deskconn_mobile_app/core/update/update_service.dart';
 import 'package:deskconn_mobile_app/firebase_options.dart';
-import 'package:deskconn_mobile_app/widgets/update_dialog.dart';
 import 'package:provider/provider.dart';
 
 final navigatorKey = GlobalKey<NavigatorState>();
+final scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -102,10 +101,8 @@ Future<void> _initializeAppServices() async {
   try {
     await initializeDesktopSessionBackgroundService();
     await ShareService.instance.initialize();
-    if (defaultTargetPlatform == TargetPlatform.android || defaultTargetPlatform == TargetPlatform.iOS) {
-      await FlutterBackgroundService().startService();
-      unawaited(promoteBackgroundService());
-    }
+    // The foreground service runs only while a desktop session is open, not for the app's lifetime.
+    DesktopSessionForeground.instance.start();
   } catch (e) {
     debugPrint('App service initialization failed: $e');
   }
@@ -126,6 +123,7 @@ class DeskconnApp extends StatelessWidget {
         builder: (context, theme, _) {
           return MaterialApp(
             navigatorKey: navigatorKey,
+            scaffoldMessengerKey: scaffoldMessengerKey,
             debugShowCheckedModeBanner: false,
             theme: DeskconnTheme.light(),
             darkTheme: DeskconnTheme.dark(),
@@ -180,8 +178,8 @@ class AppBootstrap extends StatefulWidget {
 
 class _AppBootstrapState extends State<AppBootstrap> with WidgetsBindingObserver {
   late final Future<void> _initialization;
-  bool _notificationActive = false;
   bool _wasOffline = false;
+  Map<String, String>? _desktopNames;
   bool _handlingSharedFiles = false;
   Map<String, dynamic>? _autoOpenDesktop;
 
@@ -279,25 +277,18 @@ class _AppBootstrapState extends State<AppBootstrap> with WidgetsBindingObserver
     );
   }
 
-  Future<void> _checkForUpdate() async {
-    final release = await UpdateService().checkForUpdate();
-    if (release != null && mounted) {
-      await showDialog<void>(
-        context: context,
-        barrierDismissible: true,
-        builder: (_) => UpdateDialog(release: release),
-      );
-    }
-  }
+  Future<void> _checkForUpdate() => UpdateService().checkForUpdate(() => scaffoldMessengerKey.currentState);
 
-  void _syncNotification(bool loggedIn) {
-    if (loggedIn && !_notificationActive) {
-      _notificationActive = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(showAppNotification()));
-    } else if (!loggedIn && _notificationActive) {
-      _notificationActive = false;
-      WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(hideAppNotification()));
-    }
+  void _syncDesktopNames(SessionProvider session) {
+    final names = {
+      for (final d in session.desktops)
+        if (d['realm'] != null && d['name'] is String) d['realm'].toString(): d['name'] as String,
+    };
+    if (mapEquals(names, _desktopNames)) return;
+    _desktopNames = names;
+    final foreground = DesktopSessionForeground.instance;
+    foreground.desktopName = (realm) => names[realm];
+    WidgetsBinding.instance.addPostFrameCallback((_) => foreground.refresh());
   }
 
   void _handlePendingSharedFiles() {
@@ -347,7 +338,7 @@ class _AppBootstrapState extends State<AppBootstrap> with WidgetsBindingObserver
         }
 
         final session = context.watch<SessionProvider>();
-        _syncNotification(session.loggedIn);
+        _syncDesktopNames(session);
         if (session.loggedIn) _handlePendingSharedFiles();
         if (_handlingSharedFiles) {
           return const Scaffold(body: Center(child: _SplashContent()));
