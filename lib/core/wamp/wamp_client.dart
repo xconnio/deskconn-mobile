@@ -9,7 +9,7 @@ class WampClient {
   Future<Session> connectCra({required String email, required String password, required String realm}) async {
     _session = await QUICConnectionManager().openSession(
       realm,
-      QUICDialerConfig(authenticator: WAMPCRAAuthenticator(email, password), serializer: CBORSerializer()),
+      QUICDialerConfig(authenticator: WAMPCRAAuthenticator(email, password), serializer: MsgPackSerializer()),
     );
     return _session!;
   }
@@ -17,7 +17,7 @@ class WampClient {
   Future<Session> connectCryptoSign({required String authId, required String privateKey, required String realm}) async {
     _session = await QUICConnectionManager().openSession(
       realm,
-      QUICDialerConfig(authenticator: CryptoSignAuthenticator(authId, privateKey), serializer: CBORSerializer()),
+      QUICDialerConfig(authenticator: CryptoSignAuthenticator(authId, privateKey), serializer: MsgPackSerializer()),
     );
     return _session!;
   }

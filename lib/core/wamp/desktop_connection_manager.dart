@@ -393,7 +393,7 @@ class DesktopConnectionManager {
             authId: authId,
             privateKey: privateKey,
             realm: realm,
-            serializer: CBORSerializer(),
+            serializer: MsgPackSerializer(),
             direct: managedDirect,
           );
 
@@ -435,7 +435,7 @@ class DesktopConnectionManager {
         iceServers: [
           {'urls': 'stun:stun.l.google.com:19302'},
         ],
-        serializer: CBORSerializer(),
+        serializer: MsgPackSerializer(),
         session: signalingSession,
         authenticator: standalone?.authenticator ?? CryptoSignAuthenticator(authId, privateKey),
       );

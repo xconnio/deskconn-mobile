@@ -139,7 +139,7 @@ void main() {
       final routed = await connectQUIC(
         fixture['quic'] as String,
         fixture['realm'] as String,
-        QUICDialerConfig(authenticator: AnonymousAuthenticator('client'), serializer: CBORSerializer()),
+        QUICDialerConfig(authenticator: AnonymousAuthenticator('client'), serializer: MsgPackSerializer()),
         certificateFingerprint: sha256.convert(certificate).toString(),
       );
       addTearDown(routed.close);
@@ -151,7 +151,7 @@ void main() {
           topicAnswererOnCandidate: 'to-provider',
           topicOffererOnCandidate: 'to-client',
           iceServers: [],
-          serializer: CBORSerializer(),
+          serializer: MsgPackSerializer(),
           session: routed,
           authenticator: AnonymousAuthenticator('client'),
         ),

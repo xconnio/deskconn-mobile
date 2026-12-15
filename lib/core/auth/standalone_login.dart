@@ -33,7 +33,7 @@ class StandaloneLogin {
     return connectQUIC(
       address,
       realm,
-      clientConfig(authenticator: authenticator, serializer: CBORSerializer(), direct: direct),
+      clientConfig(authenticator: authenticator, serializer: MsgPackSerializer(), direct: direct),
       certificateFingerprint: certificateFingerprint,
     ).timeout(
       const Duration(seconds: 15),

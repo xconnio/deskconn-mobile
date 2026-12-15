@@ -72,7 +72,7 @@ void main() {
               'urls': ['stun:127.0.0.1:9'],
             },
           ],
-          serializer: CBORSerializer(),
+          serializer: MsgPackSerializer(),
           session: signaling,
           authenticator: AnonymousAuthenticator(''),
         ),
