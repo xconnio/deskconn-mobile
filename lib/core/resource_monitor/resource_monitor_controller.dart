@@ -30,8 +30,11 @@ class ResourceMonitorController {
   }
 
   Future<List<ProcessInfo>> fetchProcesses() async {
-    final decoded = await _encryption.call(DeskconnProcedures.deskconndProcessList) as List? ?? const [];
-    return decoded.map((e) => ProcessInfo.fromJson(e as Map<String, dynamic>)).toList();
+    final page =
+        await _encryption.call(DeskconnProcedures.deskconndProcessList, arg: const <String, dynamic>{})
+            as Map<String, dynamic>;
+    final processes = page['processes'] as List? ?? const [];
+    return processes.map((e) => ProcessInfo.fromJson(e as Map<String, dynamic>)).toList();
   }
 
   Future<List<AppInfo>> fetchApps() async {
