@@ -15,12 +15,17 @@ import 'terminal_stream.dart';
 /// the desktop across dropped connections and is attached to again with what was missed; on
 /// older desktops it runs the shell that ends with its stream.
 class TerminalController {
-  /// [resume] attaches to a session the app had open instead of starting one.
-  TerminalController({required this.config, Terminal? terminal, StoredTerminalSession? resume})
+  /// [resume] attaches to a running session instead of starting one; [takeover] takes it over from
+  /// another device that has it open.
+  TerminalController({required this.config, Terminal? terminal, StoredTerminalSession? resume, bool takeover = false})
     : terminal = terminal ?? Terminal(),
       _sessionId = resume?.id,
       _token = resume?.token,
-      _restoring = resume != null;
+      _restoring = resume != null,
+      _takeover = takeover;
+
+  /// Take the session over on the first attach only: later ones reattach this tab's own.
+  bool _takeover;
 
   final Terminal terminal;
   final DesktopSessionLaunchConfig config;
@@ -169,6 +174,7 @@ class TerminalController {
       attach: _sessionId,
       token: _token,
       since: _restoring ? null : _seen,
+      takeover: _takeover,
       cols: terminal.viewWidth,
       rows: terminal.viewHeight,
       onOutput: (bytes) {
@@ -184,6 +190,7 @@ class TerminalController {
       return;
     }
     _attachedAt = DateTime.now();
+    _takeover = false;
     _attachment = attachment;
     _sessionId = attachment.session;
     _token = attachment.token;
@@ -241,6 +248,9 @@ class TerminalController {
       case TerminalRefusal.unavailable when _sessionId != null:
         // The desktop can't reach the session for the moment: try again shortly.
         _retryReattach(refused);
+      case TerminalRefusal.attached when _restoring && _sessionId != null:
+        // Opening a session another device has: the user may take it over (see [takeOver]).
+        onError?.call(refused);
       case TerminalRefusal.attached:
         _letGo();
         _write('\r\n[This session is open on another device]\r\n');
@@ -300,6 +310,17 @@ class TerminalController {
     _listenForInput();
     handle.resize(terminal.viewWidth, terminal.viewHeight);
     onStarted?.call();
+  }
+
+  /// Whether opening this tab's session was refused as it is open on another device.
+  bool needsTakeover(Object? error) =>
+      error is TerminalRefused && error.code == TerminalRefusal.attached && _sessionId != null;
+
+  /// Opens this tab's session after all, taking it over from the device that has it.
+  Future<void> takeOver() async {
+    if (_disposed || _sessionId == null) return;
+    _takeover = true;
+    await _connectAndRun();
   }
 
   void _listenForInput() {

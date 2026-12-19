@@ -112,12 +112,14 @@ class TerminalAttachment {
 
 /// Creates a session, or attaches to [attach] with [token] and [since], and serves its output to
 /// [onOutput] until [onEnd]. A new session's snapshot is not shown; a reattach's is, as it
-/// redraws the screen.
+/// redraws the screen. [takeover] attaches to a session another device has open, which then lets
+/// go of it.
 Future<TerminalAttachment> openTerminalSession(
   Session session, {
   String? attach,
   String? token,
   int? since,
+  bool takeover = false,
   required int cols,
   required int rows,
   required void Function(Uint8List data) onOutput,
@@ -132,8 +134,9 @@ Future<TerminalAttachment> openTerminalSession(
         jsonEncode({
           'op': attach == null ? 'create' : 'attach',
           'session': ?attach,
-          'token': ?token,
+          if (token != null && token.isNotEmpty) 'token': token,
           'since': ?since,
+          if (takeover) 'takeover': true,
           'cols': cols,
           'rows': rows,
         }),
@@ -194,12 +197,56 @@ Future<TerminalAttachment> openTerminalSession(
 
 /// A session running on the desktop.
 class TerminalSessionInfo {
-  const TerminalSessionInfo({required this.id, required this.attached});
+  const TerminalSessionInfo({
+    required this.id,
+    required this.attached,
+    this.command = '',
+    this.created,
+    this.busy,
+    this.foregroundCommand = '',
+    this.cwd = '',
+  });
 
   final String id;
 
   /// Some client is attached to it.
   final bool attached;
+
+  /// The shell it started.
+  final String command;
+
+  final DateTime? created;
+
+  /// A program other than the shell has the terminal, which ending the session would end. Null
+  /// when the desktop can't tell.
+  final bool? busy;
+
+  /// The program that has the terminal now, such as "vim" or "cargo test": the shell at its
+  /// prompt. Empty when the desktop can't tell.
+  final String foregroundCommand;
+
+  /// The directory the shell is in now. Empty when the desktop can't tell.
+  final String cwd;
+
+  /// What it runs, for showing: the program in the foreground, or else its shell.
+  String get title {
+    if (foregroundCommand.isNotEmpty) return foregroundCommand;
+    final shell = command.split('/').last;
+    return shell.isEmpty ? 'Terminal' : shell;
+  }
+
+  static TerminalSessionInfo? fromJson(Object? json) {
+    if (json is! Map || json['id'] is! String) return null;
+    return TerminalSessionInfo(
+      id: json['id'] as String,
+      attached: json['attached'] == true,
+      command: json['command'] is String ? json['command'] as String : '',
+      created: json['created'] is String ? DateTime.tryParse(json['created'] as String) : null,
+      busy: json['busy'] is bool ? json['busy'] as bool : null,
+      foregroundCommand: json['foreground_command'] is String ? json['foreground_command'] as String : '',
+      cwd: json['cwd'] is String ? json['cwd'] as String : '',
+    );
+  }
 }
 
 /// The user's sessions running on the desktop.
@@ -211,10 +258,7 @@ Future<List<TerminalSessionInfo>> listTerminalSessions(Session session) async {
     _throwIfRefused(reply);
     final sessions = reply['sessions'];
     if (sessions is! List) return const [];
-    return [
-      for (final s in sessions)
-        if (s is Map && s['id'] is String) TerminalSessionInfo(id: s['id'] as String, attached: s['attached'] == true),
-    ];
+    return [for (final s in sessions) ?TerminalSessionInfo.fromJson(s)];
   } finally {
     await wire.close();
   }

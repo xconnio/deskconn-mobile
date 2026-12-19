@@ -31,54 +31,105 @@ Future<TerminalController> startNewTerminalTab({
   required String desktopName,
   required bool webRtcEnabled,
   StoredTerminalSession? resume,
+  bool takeover = false,
 }) async {
   final config = await _launchConfig(realm, desktopName, webRtcEnabled);
-  final controller = TerminalController(config: config, resume: resume);
+  final controller = TerminalController(config: config, resume: resume, takeover: takeover);
   unawaited(controller.start());
   return controller;
 }
 
-/// The sessions the app had open on [realm] that still run there, to open again. Sessions that
-/// ended meanwhile are forgotten and ones whose tab was closed while offline are ended now. One
-/// still shown as attached may be this phone's own from before the app stopped: attaching with its
-/// token replaces that, and another device's is refused. Empty when the desktop can't be asked.
-Future<List<StoredTerminalSession>> restorableTerminalSessions({
+Future<DesktopConnection> _connection(String realm, String desktopName, bool webRtcEnabled) async {
+  final existing = DesktopConnectionManager().get(realm);
+  if (existing != null) return existing;
+  final config = await _launchConfig(realm, desktopName, webRtcEnabled);
+  return DesktopConnectionManager().connect(
+    realm: realm,
+    authId: config.authId,
+    privateKey: config.privateKey,
+    webRtcEnabled: webRtcEnabled,
+  );
+}
+
+/// Every session running on [realm] for this user, whichever device started it, oldest first.
+Future<List<TerminalSessionInfo>> runningTerminalSessions({
   required String realm,
   required String desktopName,
   required bool webRtcEnabled,
 }) async {
-  final stored = await TerminalSessionStore.instance.sessions(realm);
-  if (stored.isEmpty) return const [];
+  final connection = await _connection(realm, desktopName, webRtcEnabled);
+  return listTerminalSessions(connection.session);
+}
+
+/// Ends [id] on [realm], and forgets it if the app had it open.
+Future<void> endTerminalSession({
+  required String realm,
+  required String desktopName,
+  required bool webRtcEnabled,
+  required String id,
+}) async {
+  final connection = await _connection(realm, desktopName, webRtcEnabled);
   try {
-    final config = await _launchConfig(realm, desktopName, webRtcEnabled);
-    final connection =
-        DesktopConnectionManager().get(realm) ??
-        await DesktopConnectionManager().connect(
-          realm: realm,
-          authId: config.authId,
-          privateKey: config.privateKey,
-          webRtcEnabled: webRtcEnabled,
-        );
-    final running = {for (final s in await listTerminalSessions(connection.session)) s.id: s};
-    final restorable = <StoredTerminalSession>[];
-    for (final session in stored) {
-      final info = running[session.id];
-      if (info == null) {
-        await TerminalSessionStore.instance.remove(realm, session.id);
-      } else if (session.closing) {
+    await terminateTerminalSession(connection.session, id);
+  } on TerminalRefused catch (refused) {
+    if (refused.code != TerminalRefusal.notFound) rethrow;
+  }
+  await TerminalSessionStore.instance.remove(realm, id);
+}
+
+/// What runs on a desktop when its terminal opens: its sessions, and which of them this app had
+/// open.
+class RunningSessions {
+  const RunningSessions(this.sessions, this.mine);
+
+  /// Oldest first.
+  final List<TerminalSessionInfo> sessions;
+
+  /// This app's tokens for the sessions it had open, by ID.
+  final Map<String, String> mine;
+
+  /// Open on another device: opening it here means taking it over. One still shown as attached
+  /// that this app had open is taken to be this phone's own, from before the app stopped.
+  bool elsewhere(TerminalSessionInfo session) => session.attached && !mine.containsKey(session.id);
+}
+
+/// The sessions running on [realm], to resume when its terminal opens. Sessions the app had
+/// open that ended meanwhile are forgotten, and ones whose tab was closed while offline are ended
+/// now instead of offered. Null when the desktop can't be asked, such as an older one without
+/// persistent sessions.
+Future<RunningSessions?> sessionsToResume({
+  required String realm,
+  required String desktopName,
+  required bool webRtcEnabled,
+}) async {
+  try {
+    final connection = await _connection(realm, desktopName, webRtcEnabled);
+    final running = await listTerminalSessions(connection.session);
+    final runningIds = {for (final s in running) s.id};
+    final mine = <String, String>{};
+    final ended = <String>{};
+    for (final stored in await TerminalSessionStore.instance.sessions(realm)) {
+      if (!runningIds.contains(stored.id)) {
+        await TerminalSessionStore.instance.remove(realm, stored.id);
+      } else if (stored.closing) {
         try {
-          await terminateTerminalSession(connection.session, session.id);
-          await TerminalSessionStore.instance.remove(realm, session.id);
+          await terminateTerminalSession(connection.session, stored.id);
+          await TerminalSessionStore.instance.remove(realm, stored.id);
+          ended.add(stored.id);
         } catch (e) {
           debugPrint('[Terminal $realm] could not end closed session: $e');
+          ended.add(stored.id);
         }
       } else {
-        restorable.add(session);
+        mine[stored.id] = stored.token;
       }
     }
-    return restorable;
+    return RunningSessions([
+      for (final s in running)
+        if (!ended.contains(s.id)) s,
+    ], mine);
   } catch (e) {
     debugPrint('[Terminal $realm] could not list sessions: $e');
-    return const [];
+    return null;
   }
 }
