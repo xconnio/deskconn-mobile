@@ -12,9 +12,21 @@ object AppNotification {
     const val ID = 1107
     const val CHANNEL_ID = "deskconn_session_v2"
 
+    const val ACTION_OPEN_TARGET = "deskconn.OPEN_TARGET"
+
+    /** What the notification shows, and where a tap on it goes. */
+    data class Content(
+        val title: String,
+        val text: String,
+        val lines: List<String> = emptyList(),
+        val progress: Int? = null,
+        val targetRealm: String? = null,
+        val targetApp: String? = null,
+    )
+
     // Set while a desktop session is open, so a swiped-away notification comes
     // back only while there is a session for it to describe.
-    @Volatile private var activeText: String? = null
+    @Volatile private var activeContent: Content? = null
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -35,8 +47,8 @@ object AppNotification {
         }
     }
 
-    fun show(context: Context, text: String) {
-        activeText = text
+    fun show(context: Context, content: Content) {
+        activeContent = content
         ensureChannel(context)
         val closePi = PendingIntent.getBroadcast(
             context, 0,
@@ -48,17 +60,23 @@ object AppNotification {
             Intent(context, NotificationDismissedReceiver::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        // A tap opens what the notification describes (see MainActivity's ACTION_OPEN_TARGET).
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (content.targetRealm != null) {
+                action = ACTION_OPEN_TARGET
+                putExtra("realm", content.targetRealm)
+                content.targetApp?.let { putExtra("app", it) }
+            }
         }
         val openPi = PendingIntent.getActivity(
             context, 0, openIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val n = NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_bg_service_small)
-            .setContentTitle("Deskconn")
-            .setContentText(text)
+            .setContentTitle(content.title)
+            .setContentText(content.text)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setAutoCancel(false)
@@ -66,17 +84,22 @@ object AppNotification {
             .setContentIntent(openPi)
             .setDeleteIntent(deletePi)
             .addAction(0, "Disconnect", closePi)
-            .build()
-        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(ID, n)
+        if (content.lines.isNotEmpty()) {
+            val style = NotificationCompat.InboxStyle()
+            content.lines.forEach { style.addLine(it) }
+            builder.setStyle(style)
+        }
+        content.progress?.let { builder.setProgress(100, it.coerceIn(0, 100), false) }
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(ID, builder.build())
     }
 
     /** Shows the notification again if a session is still open. */
     fun reshow(context: Context) {
-        activeText?.let { show(context, it) }
+        activeContent?.let { show(context, it) }
     }
 
     fun hide(context: Context) {
-        activeText = null
+        activeContent = null
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(ID)
     }
 }

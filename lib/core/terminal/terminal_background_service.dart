@@ -5,8 +5,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 
+import '../background/background_work.dart';
+import '../background/open_target.dart';
 import '../wamp/desktop_connection_manager.dart';
 import 'terminal_registry.dart';
+import 'terminal_session_store.dart';
+import '../port_forward/port_forward_controller.dart';
 
 // flutter_background_service only has an Android/iOS implementation — every
 // entry point here is a no-op elsewhere instead of throwing.
@@ -78,15 +82,42 @@ class DesktopSessionForeground {
     _started = true;
     const MethodChannel(_kAppNotificationChannel).setMethodCallHandler((call) async {
       if (call.method == 'disconnect') await disconnect();
+      if (call.method == 'open') _open(call.arguments);
     });
     DesktopConnectionManager().activeRealms.addListener(_onChanged);
+    BackgroundWork.instance.items.addListener(refresh);
     _onChanged();
+    // A tap that started the app waits on the native side until Dart asks for it.
+    unawaited(() async {
+      try {
+        _open(await const MethodChannel(_kAppNotificationChannel).invokeMethod<Object?>('takeOpenTarget'));
+      } catch (_) {}
+    }());
   }
 
-  /// Refreshes the notification text, e.g. once desktop names have loaded.
-  void refresh() {
-    if (_running) _enqueue(_show);
+  void _open(Object? arguments) {
+    final target = OpenTarget.fromMap(arguments);
+    if (target != null) OpenTargets.instance.pending.value = target;
   }
+
+  /// Refreshes the notification, e.g. once desktop names have loaded or as background work
+  /// progresses. Updates come at most every [_refreshInterval]: Android drops faster ones.
+  void refresh() {
+    if (!_running || _refreshTimer != null) return;
+    final since = _lastShown == null ? _refreshInterval : DateTime.now().difference(_lastShown!);
+    if (since >= _refreshInterval) {
+      _enqueue(_show);
+    } else {
+      _refreshTimer = Timer(_refreshInterval - since, () {
+        _refreshTimer = null;
+        if (_running) _enqueue(_show);
+      });
+    }
+  }
+
+  static const _refreshInterval = Duration(milliseconds: 700);
+  DateTime? _lastShown;
+  Timer? _refreshTimer;
 
   /// Ends every desktop session and stops the service right away.
   Future<void> disconnect() async {
@@ -99,6 +130,16 @@ class DesktopSessionForeground {
     await Future.wait([
       for (final realm in realms) TerminalRegistry().closeTerminal(realm, release: false),
     ]).timeout(const Duration(seconds: 6), onTimeout: () => const []);
+    for (final realm in realms) {
+      unawaited(PortForwardController.forRealm(realm).stopAll());
+      // Sessions whose tab isn't open are ended too, the next time their terminal opens.
+      for (final session in await TerminalSessionStore.instance.sessions(realm)) {
+        await TerminalSessionStore.instance.save(
+          realm,
+          StoredTerminalSession(id: session.id, token: session.token, closing: true),
+        );
+      }
+    }
     await manager.disconnectAll();
     _stopTimer?.cancel();
     _stopTimer = null;
@@ -142,14 +183,81 @@ class DesktopSessionForeground {
   Future<void> _show() async {
     final realms = DesktopConnectionManager().activeRealms.value;
     if (realms.isEmpty) return;
-    await _invokeNative('show', {'text': _describe(realms)});
+    _lastShown = DateTime.now();
+    final content = describeBackground(
+      realms: realms,
+      work: BackgroundWork.instance.items.value,
+      desktopName: (realm) => desktopName?.call(realm) ?? 'your desktop',
+    );
+    await _invokeNative('show', content.toMap());
   }
+}
 
-  String _describe(Set<String> realms) {
-    final names = {for (final realm in realms) desktopName?.call(realm) ?? 'your desktop'}.toList()..sort();
-    if (names.length == 1) return 'Connected to ${names.single}';
-    return 'Connected to ${names.length} desktops';
+/// What the notification shows.
+@immutable
+class BackgroundNotificationContent {
+  const BackgroundNotificationContent({
+    required this.title,
+    required this.text,
+    this.lines = const [],
+    this.progress,
+    required this.target,
+  });
+
+  final String title;
+  final String text;
+
+  /// One per piece of work, shown when the notification is expanded.
+  final List<String> lines;
+
+  /// 0 to 100, for a single transfer.
+  final int? progress;
+
+  /// Where a tap takes the user.
+  final OpenTarget target;
+
+  Map<String, Object?> toMap() => {
+    'title': title,
+    'text': text,
+    'lines': lines,
+    'progress': progress,
+    'target': target.toMap(),
+  };
+}
+
+/// Describes what keeps the app running in the background: each piece of [work], or else the
+/// desktops it's connected to. A tap opens the most recent work, or the desktop.
+BackgroundNotificationContent describeBackground({
+  required Set<String> realms,
+  required List<BackgroundWorkItem> work,
+  required String Function(String realm) desktopName,
+}) {
+  if (work.isEmpty) {
+    final names = {for (final realm in realms) desktopName(realm)}.toList()..sort();
+    final realm = (realms.toList()..sort()).first;
+    return BackgroundNotificationContent(
+      title: 'Deskconn',
+      text: names.length == 1 ? 'Connected to ${names.single}' : 'Connected to ${names.length} desktops',
+      target: OpenTarget(realm: realm),
+    );
   }
+  final latest = work.last;
+  final target = OpenTarget(realm: latest.realm, app: OpenTarget.appFor(latest.kind));
+  if (work.length == 1) {
+    final progress = latest.progress;
+    return BackgroundNotificationContent(
+      title: latest.label,
+      text: 'On ${desktopName(latest.realm)}',
+      progress: progress == null ? null : (progress.clamp(0, 1) * 100).round(),
+      target: target,
+    );
+  }
+  return BackgroundNotificationContent(
+    title: '${work.length} tasks running',
+    text: [for (final item in work.reversed) item.label].join(' · '),
+    lines: [for (final item in work.reversed) '${item.label} · ${desktopName(item.realm)}'],
+    target: target,
+  );
 }
 
 Future<void> _awaitPromoted(FlutterBackgroundService service) async {

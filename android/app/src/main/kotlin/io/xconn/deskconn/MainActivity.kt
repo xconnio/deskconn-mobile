@@ -60,6 +60,7 @@ class MainActivity : FlutterActivity() {
             (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
         }
         pendingSharedFiles = if (relaunched) emptyList() else consumeSharedFiles(intent)
+        if (!relaunched) openTarget(intent)?.let { deliverOpenTarget(it) }
         if (engineReused) setFrameworkHandlesBack(true)
         if (dartAskedForShares && pendingSharedFiles.isNotEmpty()) {
             val files = pendingSharedFiles
@@ -95,6 +96,11 @@ class MainActivity : FlutterActivity() {
             return
         }
 
+        openTarget(intent)?.let {
+            deliverOpenTarget(it)
+            return
+        }
+
         val realm = intent.getStringExtra("realm") ?: return
         val method = when (intent.action) {
             "deskconn.OPEN_Terminal" -> "openTerminal"
@@ -104,6 +110,27 @@ class MainActivity : FlutterActivity() {
         flutterEngine?.dartExecutor?.binaryMessenger?.let {
             MethodChannel(it, shellChannel).invokeMethod(method, mapOf("realm" to realm))
         }
+    }
+
+    // A tap on the notification: the desktop and app it describes. Taken from the intent once, so a
+    // relaunch doesn't open it again.
+    private fun openTarget(intent: Intent?): Map<String, String>? {
+        if (intent?.action != AppNotification.ACTION_OPEN_TARGET) return null
+        val realm = intent.getStringExtra("realm") ?: return null
+        val target = mutableMapOf("realm" to realm)
+        intent.getStringExtra("app")?.let { target["app"] = it }
+        intent.action = null
+        return target
+    }
+
+    private fun deliverOpenTarget(target: Map<String, String>) {
+        val messenger = flutterEngine?.dartExecutor?.binaryMessenger
+        if (!dartAskedForOpenTarget || messenger == null) {
+            // Dart isn't listening yet: it asks with takeOpenTarget once it starts.
+            pendingOpenTarget = target
+            return
+        }
+        MethodChannel(messenger, notifChannel).invokeMethod("open", target)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -133,8 +160,27 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, notifChannel)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "show" -> { showNotification(call.argument<String>("text") ?: "Connected to your desktop"); result.success(null) }
+                    "show" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val target = call.argument<Map<String, Any?>>("target")
+                        showNotification(
+                            AppNotification.Content(
+                                title = call.argument<String>("title") ?: "Deskconn",
+                                text = call.argument<String>("text") ?: "Connected to your desktop",
+                                lines = call.argument<List<String>>("lines") ?: emptyList(),
+                                progress = call.argument<Int>("progress"),
+                                targetRealm = target?.get("realm") as? String,
+                                targetApp = target?.get("app") as? String,
+                            )
+                        )
+                        result.success(null)
+                    }
                     "hide" -> { hideNotification(); result.success(null) }
+                    "takeOpenTarget" -> {
+                        dartAskedForOpenTarget = true
+                        result.success(pendingOpenTarget)
+                        pendingOpenTarget = null
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -439,16 +485,18 @@ class MainActivity : FlutterActivity() {
 
     private fun ensureNotificationChannel() = AppNotification.ensureChannel(this)
 
-    private fun showNotification(text: String) {
+    private fun showNotification(content: AppNotification.Content) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notifId)
         }
-        AppNotification.show(this, text)
+        AppNotification.show(this, content)
     }
 
     private fun hideNotification() = AppNotification.hide(this)
+
+    private var pendingOpenTarget: Map<String, String>? = null
 
     companion object {
         const val ENGINE_ID = "deskconn_main"
@@ -460,6 +508,10 @@ class MainActivity : FlutterActivity() {
         // second one would take the engine and leave this one black), so later
         // shares arrive in onNewIntent.
         private var dartAskedForShares = false
+
+        // Whether Dart has asked for a tapped notification's target, so it hears of later taps:
+        // kept with the cached engine, like dartAskedForShares.
+        private var dartAskedForOpenTarget = false
         private const val SHARE_PENDING = "share_pending"
     }
 }

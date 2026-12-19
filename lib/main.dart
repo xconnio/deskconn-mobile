@@ -1,3 +1,4 @@
+import 'package:deskconn_mobile_app/core/background/open_target.dart';
 import 'package:deskconn_mobile_app/core/background/background_suspender.dart';
 import 'package:deskconn_mobile_app/core/app_foreground.dart';
 import 'dart:async';
@@ -206,6 +207,8 @@ class _AppBootstrapState extends State<AppBootstrap> with WidgetsBindingObserver
 
     final completer = Completer<void>();
     _initialization = completer.future;
+    OpenTargets.instance.pending.addListener(_handleOpenTarget);
+    _handleOpenTarget();
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) {
         if (!completer.isCompleted) completer.complete();
@@ -254,6 +257,7 @@ class _AppBootstrapState extends State<AppBootstrap> with WidgetsBindingObserver
     WidgetsBinding.instance.removeObserver(this);
     ConnectivityService().removeListener(_handleConnectivityChange);
     ShareService.instance.pendingFiles.removeListener(_handlePendingSharedFiles);
+    OpenTargets.instance.pending.removeListener(_handleOpenTarget);
     super.dispose();
   }
 
@@ -302,6 +306,34 @@ class _AppBootstrapState extends State<AppBootstrap> with WidgetsBindingObserver
     final foreground = DesktopSessionForeground.instance;
     foreground.desktopName = (realm) => names[realm];
     WidgetsBinding.instance.addPostFrameCallback((_) => foreground.refresh());
+  }
+
+  /// A tapped notification's target that no open desktop took (see MachinePager): its desktop is
+  /// opened, and opens the app.
+  void _handleOpenTarget() {
+    if (OpenTargets.instance.pending.value == null) return;
+    // At launch, the session and desktops load first; then a desktop page may take the target.
+    unawaited(
+      _initialization.then((_) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _openTarget());
+        WidgetsBinding.instance.scheduleFrame();
+      }),
+    );
+  }
+
+  void _openTarget() {
+    final target = OpenTargets.instance.pending.value;
+    if (target == null || !mounted) return;
+    final session = context.read<SessionProvider>();
+    final desktop = session.desktops.where((d) => d['realm']?.toString() == target.realm).firstOrNull;
+    final navigator = navigatorKey.currentState;
+    if (!session.loggedIn || desktop == null || navigator == null) {
+      OpenTargets.instance.pending.value = null;
+      return;
+    }
+    unawaited(
+      navigator.pushAndRemoveUntil(MaterialPageRoute(builder: (_) => MachinePager(desktop: desktop)), (_) => false),
+    );
   }
 
   void _handlePendingSharedFiles() {
