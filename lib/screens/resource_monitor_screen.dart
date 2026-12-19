@@ -1,3 +1,4 @@
+import 'package:deskconn_mobile_app/core/app_foreground.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -105,11 +106,13 @@ class _ResourceMonitorViewState extends State<ResourceMonitorView> with SingleTi
     _tabController.addListener(_onTabChanged);
     unawaited(_initialize());
     ConnectivityService().addListener(_handleConnectivityChanged);
+    AppForeground.instance.isForeground.addListener(_onForegroundChanged);
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    AppForeground.instance.isForeground.removeListener(_onForegroundChanged);
     _tabController.removeListener(_onTabChanged);
     _tabController.dispose();
     ConnectivityService().removeListener(_handleConnectivityChanged);
@@ -201,10 +204,20 @@ class _ResourceMonitorViewState extends State<ResourceMonitorView> with SingleTi
     }
   }
 
+  bool _polling = false;
+
   void _startPolling() {
+    _polling = true;
     _timer?.cancel();
+    _timer = null;
+    // Polls only while the app is on screen: nobody sees the figures in the background.
+    if (!AppForeground.instance.isForeground.value) return;
     unawaited(_pollTick());
     _timer = Timer.periodic(_pollInterval, (_) => _pollTick());
+  }
+
+  void _onForegroundChanged() {
+    if (_polling) _startPolling();
   }
 
   Future<void> _pollTick() async {

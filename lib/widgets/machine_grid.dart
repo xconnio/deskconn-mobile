@@ -1,3 +1,4 @@
+import 'package:deskconn_mobile_app/core/app_foreground.dart';
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -89,6 +90,19 @@ class _MachineGridState extends State<MachineGrid> {
   final Set<String> _connectingRealms = {};
   final Map<String, Uint8List?> _wallpapers = {};
   Timer? _livenessTimer;
+
+  /// Checks the machines every 15 seconds, only while the app is on screen.
+  void _startLivenessChecks() {
+    _livenessTimer?.cancel();
+    _livenessTimer = AppForeground.instance.isForeground.value
+        ? Timer.periodic(const Duration(seconds: 15), (_) => _verifyAllLiveness())
+        : null;
+  }
+
+  // No check the moment the app is back: the network may still be waking up, and the app checks
+  // its sessions on resuming anyway (see DesktopConnectionManager.verifyConnections).
+  void _onForegroundChanged() => _startLivenessChecks();
+
   StreamSubscription<void>? _networkSubscription;
 
   void _onWallpaperChoice() {
@@ -121,7 +135,8 @@ class _MachineGridState extends State<MachineGrid> {
   @override
   void initState() {
     super.initState();
-    _livenessTimer = Timer.periodic(const Duration(seconds: 15), (_) => _verifyAllLiveness());
+    _startLivenessChecks();
+    AppForeground.instance.isForeground.addListener(_onForegroundChanged);
     WallpaperChoice.choices.addListener(_onWallpaperChoice);
     ConnectivityService().addListener(_handleConnectivityChanged);
     DesktopConnectionManager().reconnectingRealms.addListener(_handleReconnectingChanged);
@@ -133,6 +148,7 @@ class _MachineGridState extends State<MachineGrid> {
   @override
   void dispose() {
     _livenessTimer?.cancel();
+    AppForeground.instance.isForeground.removeListener(_onForegroundChanged);
     WallpaperChoice.choices.removeListener(_onWallpaperChoice);
     ConnectivityService().removeListener(_handleConnectivityChanged);
     DesktopConnectionManager().reconnectingRealms.removeListener(_handleReconnectingChanged);
