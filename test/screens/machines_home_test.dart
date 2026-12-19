@@ -103,6 +103,19 @@ void main() {
     });
   }
 
+  testWidgets('a tab shows its selection once, with the pill and no ripple', (tester) async {
+    await pumpHome(tester);
+
+    final items = tester.widgetList<InkWell>(
+      find.descendant(of: find.byType(DesktopNavBar), matching: find.byType(InkWell)),
+    );
+    expect(items, hasLength(3));
+    for (final item in items) {
+      expect(item.splashFactory, NoSplash.splashFactory);
+      expect(item.highlightColor, Colors.transparent);
+    }
+  });
+
   testWidgets('the Apps tab asks for a machine first, since none is open', (tester) async {
     await pumpHome(tester);
 

@@ -103,8 +103,13 @@ class _DesktopNavBarItem extends StatelessWidget {
     return Expanded(
       child: Material(
         type: MaterialType.transparency,
+        // The pill is the tap feedback, as in Material 3's navigation bar: a ripple across the whole
+        // item as well would show the selection twice.
         child: InkWell(
           onTap: onTap,
+          splashFactory: NoSplash.splashFactory,
+          highlightColor: Colors.transparent,
+          hoverColor: Colors.transparent,
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 2),
             child: Column(
