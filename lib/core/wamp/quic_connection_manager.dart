@@ -16,6 +16,7 @@ class QUICConnectionManager {
 
   QUICSession? _root;
   Future<QUICSession>? _connecting;
+  final Map<String, QUICSession> _dedicated = {};
 
   void _handleNetworkChanged() {
     final root = _root;
@@ -23,6 +24,11 @@ class QUICConnectionManager {
     _connecting = null;
     if (root != null) {
       unawaited(root.close());
+    }
+    final dedicated = _dedicated.values.toList();
+    _dedicated.clear();
+    for (final session in dedicated) {
+      unawaited(session.close());
     }
   }
 
@@ -120,10 +126,30 @@ class QUICConnectionManager {
     );
   }
 
+  Future<Session> dedicatedSession(String realm, QUICDialerConfig config) async {
+    final existing = _dedicated[realm];
+    if (existing != null && existing.isConnected()) return existing;
+    if (existing != null) {
+      _dedicated.remove(realm);
+      unawaited(existing.close());
+    }
+    final session = await connectDedicated(realm, config);
+    _dedicated[realm] = session;
+    session.onDisconnect(() {
+      if (_dedicated[realm] == session) _dedicated.remove(realm);
+    });
+    return session;
+  }
+
   Future<void> close() async {
     final root = _root;
     _root = null;
+    final dedicated = _dedicated.values.toList();
+    _dedicated.clear();
     await root?.close();
+    for (final session in dedicated) {
+      await session.close();
+    }
   }
 }
 

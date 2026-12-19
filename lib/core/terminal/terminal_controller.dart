@@ -3,7 +3,9 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:xterm/core.dart';
+import 'package:deskconn_mobile_app/core/wamp/core_client.dart';
 import 'package:deskconn_mobile_app/core/wamp/desktop_connection_manager.dart';
+import 'package:deskconn_mobile_app/core/wamp/quic_connection_manager.dart';
 import 'package:deskconn_mobile_app/core/network/connectivity_service.dart';
 
 import 'shell_stream.dart';
@@ -85,27 +87,16 @@ class TerminalController {
             webRtcEnabled: config.webRtcEnabled,
           );
       if (_disposed) return;
-      final handle = await openShell(
-        connection.session,
-        terminal.viewWidth,
-        terminal.viewHeight,
-        (bytes) {
-          if (!_disposed) _write(utf8.decode(bytes, allowMalformed: true));
-        },
-        () {
-          _running = false;
-          _shellHandle = null;
-          _resizeTimer?.cancel();
-          if (_disposed) return;
-          if (connection.session.isConnected()) {
-            onClosed?.call();
-            _fireExit();
-          } else {
-            unawaited(_attemptReconnect());
-          }
-        },
-        closeSession: false,
-      );
+      var session = connection.isP2P ? connection.session : await _dedicatedSession();
+      if (_disposed) return;
+      ShellHandle handle;
+      try {
+        handle = await _openShell(session);
+      } catch (error) {
+        if (!connection.isP2P || !_isStreamUnsupported(error)) rethrow;
+        session = await _dedicatedSession();
+        handle = await _openShell(session);
+      }
       if (_disposed || !_running) {
         await handle.close();
         return;
@@ -137,6 +128,43 @@ class TerminalController {
       if (!_disposed) onError?.call(error);
     }
   }
+
+  Future<ShellHandle> _openShell(Session session) {
+    return openShell(
+      session,
+      terminal.viewWidth,
+      terminal.viewHeight,
+      (bytes) {
+        if (!_disposed) _write(utf8.decode(bytes, allowMalformed: true));
+      },
+      () {
+        _running = false;
+        _shellHandle = null;
+        _resizeTimer?.cancel();
+        if (_disposed) return;
+        if (session.isConnected()) {
+          onClosed?.call();
+          _fireExit();
+        } else {
+          unawaited(_attemptReconnect());
+        }
+      },
+      closeSession: false,
+    );
+  }
+
+  Future<Session> _dedicatedSession() {
+    return QUICConnectionManager().dedicatedSession(
+      config.realm,
+      QUICDialerConfig(
+        authenticator: CryptoSignAuthenticator(config.authId, config.privateKey),
+        serializer: MsgPackSerializer(),
+      ),
+    );
+  }
+
+  static bool _isStreamUnsupported(Object error) =>
+      error.toString().toLowerCase().contains('does not support rpc streams');
 
   Future<void> _attemptReconnect() async {
     if (_disposed || _reconnecting) return;
