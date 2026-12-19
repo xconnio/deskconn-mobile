@@ -722,7 +722,15 @@ class _TerminalPaneState extends State<TerminalPane> with WidgetsBindingObserver
             Positioned.fill(
               child: Column(
                 children: [
-                  Expanded(child: _terminalArea()),
+                  Expanded(
+                    child: NotificationListener<SizeChangedLayoutNotification>(
+                      onNotification: (_) {
+                        WidgetsBinding.instance.addPostFrameCallback((_) => _syncSelection());
+                        return false;
+                      },
+                      child: SizeChangedLayoutNotifier(child: _terminalArea()),
+                    ),
+                  ),
                   Toolbar(controller: widget.controller),
                 ],
               ),
@@ -762,6 +770,7 @@ class _TerminalPaneState extends State<TerminalPane> with WidgetsBindingObserver
                   final newSize = (_fontSizeOnScaleStart * details.scale).clamp(_minFontSize, _maxFontSize);
                   if ((newSize - _fontSize).abs() >= 0.5) {
                     setState(() => _fontSize = newSize);
+                    WidgetsBinding.instance.addPostFrameCallback((_) => _syncSelection());
                   }
                 },
                 child: TerminalView(
@@ -862,11 +871,17 @@ class _TerminalPaneState extends State<TerminalPane> with WidgetsBindingObserver
     final touchWidth = math.max(minTouchSize, size.width);
     final touchHeight = math.max(minTouchSize, size.height);
     final anchor = isStart ? geometry.start : geometry.end;
-    final topLeft = anchor - controls.getHandleAnchor(type, geometry.lineHeight);
-    final padding = Offset((touchWidth - size.width) / 2, (touchHeight - size.height) / 2);
+    final natural = anchor - controls.getHandleAnchor(type, geometry.lineHeight);
 
-    final left = (topLeft.dx - padding.dx).clamp(0.0, math.max(0.0, geometry.viewportWidth - touchWidth)).toDouble();
-    final top = (topLeft.dy - padding.dy).clamp(0.0, math.max(0.0, geometry.viewportHeight - touchHeight)).toDouble();
+    final handleLeft = natural.dx.clamp(0.0, math.max(0.0, geometry.viewportWidth - size.width)).toDouble();
+    final handleTop = natural.dy.clamp(0.0, math.max(0.0, geometry.viewportHeight - size.height)).toDouble();
+    final left = (handleLeft - (touchWidth - size.width) / 2)
+        .clamp(0.0, math.max(0.0, geometry.viewportWidth - touchWidth))
+        .toDouble();
+    final top = (handleTop - (touchHeight - size.height) / 2)
+        .clamp(0.0, math.max(0.0, geometry.viewportHeight - touchHeight))
+        .toDouble();
+    final drawOffset = Offset(handleLeft - left, handleTop - top);
 
     return Positioned(
       left: left,
@@ -879,12 +894,9 @@ class _TerminalPaneState extends State<TerminalPane> with WidgetsBindingObserver
         onPanUpdate: (details) => _updateHandleDrag(isStart, details.globalPosition),
         onPanEnd: (_) => _endHandleDrag(),
         onPanCancel: _endHandleDrag,
-        child: Align(
-          alignment: Alignment.topLeft,
-          child: Padding(
-            padding: EdgeInsets.only(left: padding.dx, top: padding.dy),
-            child: _themedHandle(type, geometry.lineHeight),
-          ),
+        child: Padding(
+          padding: EdgeInsets.only(left: drawOffset.dx, top: drawOffset.dy),
+          child: _themedHandle(type, geometry.lineHeight),
         ),
       ),
     );
@@ -978,8 +990,11 @@ class _TerminalPaneState extends State<TerminalPane> with WidgetsBindingObserver
       viewportWidth: stack.size.width,
       viewportHeight: stack.size.height,
     );
-    if (_selectionGeometry?.matches(geometry) ?? false) return;
-    setState(() => _selectionGeometry = geometry);
+    if ((_selectionGeometry?.matches(geometry) ?? false) && _pasteMenuAnchor == null) return;
+    setState(() {
+      _selectionGeometry = geometry;
+      _pasteMenuAnchor = null;
+    });
   }
 
   String? _takeSelectionText() {
