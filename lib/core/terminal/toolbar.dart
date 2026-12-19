@@ -24,9 +24,9 @@ class _ToolbarState extends State<Toolbar> {
     setState(() {});
   }
 
-  Widget key(String label, VoidCallback onTap, {bool active = false}) {
+  Widget key(String label, VoidCallback onTap, {bool active = false, IconData? icon}) {
     return Expanded(
-      child: _KeyButton(label: label, onTap: onTap, active: active),
+      child: _KeyButton(label: label, onTap: onTap, active: active, icon: icon),
     );
   }
 
@@ -46,7 +46,7 @@ class _ToolbarState extends State<Toolbar> {
                     key("/", () => send("/")),
                     key("DEL", () => widget.controller.sendDel()),
                     key("HOME", () => widget.controller.sendHome()),
-                    key("↑", () => widget.controller.sendArrowUp()),
+                    key("↑", () => widget.controller.sendArrowUp(), icon: Icons.arrow_upward),
                     key("END", () => widget.controller.sendEnd()),
                     key("PGUP", () => send("\x1b[5~")),
                   ],
@@ -64,9 +64,9 @@ class _ToolbarState extends State<Toolbar> {
                       () => setState(() => widget.controller.alt = !widget.controller.alt),
                       active: widget.controller.alt,
                     ),
-                    key("←", () => widget.controller.sendArrowLeft()),
-                    key("↓", () => widget.controller.sendArrowDown()),
-                    key("→", () => widget.controller.sendArrowRight()),
+                    key("←", () => widget.controller.sendArrowLeft(), icon: Icons.arrow_back),
+                    key("↓", () => widget.controller.sendArrowDown(), icon: Icons.arrow_downward),
+                    key("→", () => widget.controller.sendArrowRight(), icon: Icons.arrow_forward),
                     key("PGDN", () => send("\x1b[6~")),
                   ],
                 ),
@@ -83,8 +83,9 @@ class _KeyButton extends StatefulWidget {
   final String label;
   final VoidCallback onTap;
   final bool active;
+  final IconData? icon;
 
-  const _KeyButton({required this.label, required this.onTap, this.active = false});
+  const _KeyButton({required this.label, required this.onTap, this.active = false, this.icon});
 
   @override
   State<_KeyButton> createState() => _KeyButtonState();
@@ -99,6 +100,8 @@ class _KeyButtonState extends State<_KeyButton> {
   }
 
   Color get _textColor => widget.active ? DeskconnTerminal.keyTextActive : DeskconnTerminal.keyTextIdle;
+
+  static const double _iconSize = 16;
 
   @override
   Widget build(BuildContext context) {
@@ -118,7 +121,22 @@ class _KeyButtonState extends State<_KeyButton> {
         padding: const EdgeInsets.symmetric(vertical: 10),
         decoration: BoxDecoration(color: _bgColor, borderRadius: BorderRadius.circular(6)),
         child: Center(
-          child: Text(widget.label, style: DeskconnText.label.copyWith(color: _textColor)),
+          child: widget.icon == null
+              ? Text(widget.label, style: DeskconnText.label.copyWith(color: _textColor))
+              : Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    ExcludeSemantics(
+                      child: Opacity(opacity: 0, child: Text(widget.label, style: DeskconnText.label)),
+                    ),
+                    Icon(
+                      widget.icon,
+                      size: MediaQuery.textScalerOf(context).scale(_iconSize),
+                      color: _textColor,
+                      semanticLabel: widget.label,
+                    ),
+                  ],
+                ),
         ),
       ),
     );
