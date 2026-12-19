@@ -97,6 +97,27 @@ class TerminalRegistry {
     return group;
   }
 
+  /// Lets go of the realm's persistent terminal sessions while the app is in the background.
+  Future<void> suspend(String realm) async {
+    final group = _groups[realm];
+    if (group == null) return;
+    await Future.wait([for (final tab in group.tabs) tab.controller.suspend()]);
+  }
+
+  /// Attaches every suspended terminal again, whichever desktop it's on.
+  void resumeAll() {
+    for (final realm in _groups.keys) {
+      resume(realm);
+    }
+  }
+
+  /// Attaches the realm's terminals again once the app is back.
+  void resume(String realm) {
+    for (final tab in _groups[realm]?.tabs ?? const <TerminalTab>[]) {
+      unawaited(tab.controller.resume());
+    }
+  }
+
   /// Closes the realm's terminals and then, unless [release] is false, its connection, which
   /// ending their sessions needs.
   Future<void> closeTerminal(String realm, {bool release = true}) async {

@@ -91,7 +91,7 @@ class DesktopSessionForeground {
   /// Ends every desktop session and stops the service right away.
   Future<void> disconnect() async {
     final manager = DesktopConnectionManager();
-    final realms = Set.of(manager.activeRealms.value);
+    final realms = {...manager.activeRealms.value, ...manager.suspendedRealms};
     // Terminals first, while their sessions can still be ended on the desktops, keeping the
     // connections for disconnectAll to report to the screens showing them.
     // A connection that only looks alive mustn't hold the disconnect up: sessions not ended in

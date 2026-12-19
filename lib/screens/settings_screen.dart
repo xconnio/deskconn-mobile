@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+import 'package:deskconn_mobile_app/core/background/background_suspender.dart';
 import 'package:deskconn_mobile_app/core/responsive.dart';
 import 'package:deskconn_mobile_app/providers/session_provider.dart';
 import 'package:deskconn_mobile_app/providers/theme_provider.dart';
@@ -155,6 +157,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                   onTap: () => _chooseTheme(context),
                 ),
+                // Only Android lets the app stay connected in the background at all.
+                if (defaultTargetPlatform == TargetPlatform.android) ...[
+                  const AppCardDivider(),
+                  ValueListenableBuilder<bool>(
+                    valueListenable: BackgroundSuspender.instance.keepConnected,
+                    builder: (context, keep, _) => SwitchListTile(
+                      secondary: const Icon(Icons.sync_outlined),
+                      title: const Text('Stay connected in the background'),
+                      subtitle: const Text(
+                        'Off saves battery: idle desktops disconnect a minute after you leave the app, '
+                        'and terminals pick up where they were when you come back',
+                      ),
+                      value: keep,
+                      onChanged: BackgroundSuspender.instance.setKeepConnected,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),

@@ -1,3 +1,4 @@
+import 'package:deskconn_mobile_app/core/background/background_work.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -165,7 +166,27 @@ class FileExplorerController {
     final tempFile = File('${(await getTemporaryDirectory()).path}/.rd_${DateTime.now().microsecondsSinceEpoch}');
     final raf = await tempFile.open(mode: FileMode.write);
     try {
-      await fs.downloadFile(path, raf);
+      if (isThumbnail) {
+        await fs.downloadFile(path, raf);
+      } else {
+        // Opening a file keeps the desktop connected even if the user leaves the app meanwhile.
+        final work = BackgroundWorkItem(
+          id: 'download:${tempFile.path}',
+          realm: realm,
+          kind: BackgroundWorkKind.download,
+          label: 'Downloading ${path.split('/').last}',
+        );
+        await BackgroundWork.instance.track(
+          work,
+          () => fs.downloadFile(
+            path,
+            raf,
+            onProgress: (received, total) {
+              if (total > 0) BackgroundWork.instance.update(work.id, progress: received / total);
+            },
+          ),
+        );
+      }
     } finally {
       await raf.close();
     }
@@ -184,7 +205,24 @@ class FileExplorerController {
     final fileName = localFilePath.split('/').last;
     final remoteFilePath = remoteDir.isEmpty || remoteDir == '/' ? '/$fileName' : '$remoteDir/$fileName';
 
-    await fs.uploadFile(localFilePath, remoteDir, onProgress: onProgress);
+    final work = BackgroundWorkItem(
+      id: 'upload:${identityHashCode(file)}',
+      realm: realm,
+      kind: BackgroundWorkKind.upload,
+      label: 'Uploading $fileName',
+    );
+    // An upload keeps the desktop connected even if the user leaves the app meanwhile.
+    await BackgroundWork.instance.track(
+      work,
+      () => fs.uploadFile(
+        localFilePath,
+        remoteDir,
+        onProgress: (sent, total) {
+          if (total > 0) BackgroundWork.instance.update(work.id, progress: sent / total);
+          onProgress?.call(sent, total);
+        },
+      ),
+    );
     _invalidateCache(remoteFilePath);
   }
 

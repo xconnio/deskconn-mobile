@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:xterm/core.dart';
+import 'package:deskconn_mobile_app/core/background/background_work.dart';
 import 'package:deskconn_mobile_app/core/wamp/desktop_connection_manager.dart';
 import 'package:deskconn_mobile_app/core/network/connectivity_service.dart';
 
@@ -101,7 +102,11 @@ class TerminalController {
     await _connectAndRun();
   }
 
+  bool _connecting = false;
+
   Future<void> _connectAndRun() async {
+    if (_suspended || _connecting) return;
+    _connecting = true;
     _running = true;
     try {
       final connection =
@@ -140,6 +145,8 @@ class TerminalController {
       } else {
         onError?.call(error);
       }
+    } finally {
+      _connecting = false;
     }
   }
 
@@ -162,7 +169,7 @@ class TerminalController {
     _reattachRetries++;
     _running = true;
     Future<void>.delayed(pause, () {
-      if (!_disposed) unawaited(_attemptReconnect());
+      if (!_disposed && !_suspended) unawaited(_attemptReconnect());
     });
   }
 
@@ -191,16 +198,25 @@ class TerminalController {
     }
     _attachedAt = DateTime.now();
     _takeover = false;
-    _attachment = attachment;
     _sessionId = attachment.session;
     _token = attachment.token;
     unawaited(_remember());
+    final firstStart = !reattach || _restoring;
+    if (_suspended) {
+      // The app went to the background while this was attaching: let go of it again, to attach
+      // to on [resume].
+      _seen = attachment.seen;
+      await attachment.detach();
+      _restoring = false;
+      if (firstStart) onStarted?.call();
+      return;
+    }
+    _attachment = attachment;
     if (reattach && attachment.historyGap) {
       // The snapshot clears the screen: what's on it goes to the scrollback first.
       _write('\r\n[Some output while disconnected is no longer kept]\r\n${'\r\n' * terminal.viewHeight}');
     }
     _listenForInput();
-    final firstStart = !reattach || _restoring;
     _restoring = false;
     if (firstStart) onStarted?.call();
   }
@@ -291,6 +307,7 @@ class TerminalController {
       () {
         _running = false;
         _shellHandle = null;
+        BackgroundWork.instance.remove(_workId);
         _resizeTimer?.cancel();
         if (_disposed) return;
         if (connection.session.isConnected()) {
@@ -307,6 +324,15 @@ class TerminalController {
       return;
     }
     _shellHandle = handle;
+    // This shell ends with its connection, which the app therefore keeps in the background.
+    BackgroundWork.instance.add(
+      BackgroundWorkItem(
+        id: _workId,
+        realm: config.realm,
+        kind: BackgroundWorkKind.terminal,
+        label: 'Terminal on ${config.desktopName}',
+      ),
+    );
     _listenForInput();
     handle.resize(terminal.viewWidth, terminal.viewHeight);
     onStarted?.call();
@@ -321,6 +347,35 @@ class TerminalController {
     if (_disposed || _sessionId == null) return;
     _takeover = true;
     await _connectAndRun();
+  }
+
+  late final String _workId = 'terminal:${identityHashCode(this)}';
+
+  bool _suspended = false;
+
+  /// Lets go of the persistent session while the app is in the background, leaving it running on
+  /// the desktop; [resume] attaches to it again. An older shell can't be let go of: it keeps its
+  /// connection instead (see [BackgroundWork]).
+  Future<void> suspend() async {
+    // An older shell that is running keeps its connection, and with it its desktop. A tab that
+    // isn't running, such as one whose shell exited, has nothing to come back to.
+    if (_disposed || _shellHandle != null || !_running) return;
+    // Suspended even while reattaching, which then stops until [resume].
+    _suspended = true;
+    final attachment = _attachment;
+    if (attachment == null) return;
+    _seen = attachment.seen;
+    _attachment = null;
+    _resizeTimer?.cancel();
+    await attachment.detach();
+  }
+
+  /// Attaches again to the session [suspend] let go of, with the output missed meanwhile.
+  Future<void> resume() async {
+    if (_disposed || !_suspended) return;
+    _suspended = false;
+    // One still attaching goes on, now to keep what it attaches to.
+    if (!_connecting && _attachment == null) await _connectAndRun();
   }
 
   void _listenForInput() {
@@ -346,12 +401,17 @@ class TerminalController {
   }
 
   Future<void> _attemptReconnect() async {
-    if (_disposed || _reconnecting) return;
+    if (_disposed || _reconnecting || _suspended) return;
     _reconnecting = true;
     onReconnecting?.call();
     if (_persistent != true) terminal.write('\r\n[Reconnecting…]\r\n');
 
     while (!_disposed) {
+      // Suspended meanwhile: the app is in the background, and [resume] attaches again.
+      if (_suspended) {
+        _reconnecting = false;
+        return;
+      }
       if (!ConnectivityService().hasConnection) {
         await Future.delayed(_reconnectDelay);
         continue;
@@ -434,6 +494,7 @@ class TerminalController {
     _resizeTimer?.cancel();
     final handle = _shellHandle;
     _shellHandle = null;
+    BackgroundWork.instance.remove(_workId);
     final attachment = _attachment;
     _attachment = null;
     final id = _sessionId;

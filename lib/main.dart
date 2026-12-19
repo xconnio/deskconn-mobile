@@ -1,3 +1,4 @@
+import 'package:deskconn_mobile_app/core/background/background_suspender.dart';
 import 'package:deskconn_mobile_app/core/app_foreground.dart';
 import 'dart:async';
 import 'dart:ui';
@@ -108,6 +109,7 @@ Future<void> _initializeAppServices() async {
     await ShareService.instance.initialize();
     // The foreground service runs only while a desktop session is open, not for the app's lifetime.
     DesktopSessionForeground.instance.start();
+    await BackgroundSuspender.instance.start();
   } catch (e) {
     debugPrint('App service initialization failed: $e');
   }

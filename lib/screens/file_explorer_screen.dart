@@ -1,3 +1,4 @@
+import 'package:deskconn_mobile_app/core/background/background_work.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
@@ -1177,8 +1178,24 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
 
     final tempFile = File('${(await getTemporaryDirectory()).path}/.dl_${DateTime.now().microsecondsSinceEpoch}_$name');
     final raf = await tempFile.open(mode: FileMode.write);
+    final work = BackgroundWorkItem(
+      id: 'download:${tempFile.path}',
+      realm: widget.config.realm,
+      kind: BackgroundWorkKind.download,
+      label: 'Downloading $name',
+    );
     try {
-      await fsService.downloadFile(path, raf);
+      // A download keeps the desktop connected even if the user leaves the app meanwhile.
+      await BackgroundWork.instance.track(
+        work,
+        () => fsService.downloadFile(
+          path,
+          raf,
+          onProgress: (received, total) {
+            if (total > 0) BackgroundWork.instance.update(work.id, progress: received / total);
+          },
+        ),
+      );
     } finally {
       await raf.close();
     }
@@ -1246,16 +1263,27 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
     try {
       final fsService = DesktopConnectionManager().get(widget.config.realm)?.fileStreamService;
       if (fsService == null) throw Exception('Upload requires a connection');
-      await fsService.uploadFile(
-        localPath,
-        remotePath,
-        onProgress: (sent, total) {
-          if (total <= 0) return;
-          final fraction = (sent / total).clamp(0.0, 1.0);
-          progressNotifier.value = fraction;
-          final pct = (fraction * 100).toStringAsFixed(0);
-          statusNotifier.value = '${formatSize(sent)} / ${formatSize(total)}  ($pct%)';
-        },
+      final work = BackgroundWorkItem(
+        id: 'upload:$localPath:${DateTime.now().microsecondsSinceEpoch}',
+        realm: widget.config.realm,
+        kind: BackgroundWorkKind.upload,
+        label: 'Uploading ${localPath.split('/').last}',
+      );
+      // An upload keeps the desktop connected even if the user leaves the app meanwhile.
+      await BackgroundWork.instance.track(
+        work,
+        () => fsService.uploadFile(
+          localPath,
+          remotePath,
+          onProgress: (sent, total) {
+            if (total <= 0) return;
+            final fraction = (sent / total).clamp(0.0, 1.0);
+            BackgroundWork.instance.update(work.id, progress: fraction);
+            progressNotifier.value = fraction;
+            final pct = (fraction * 100).toStringAsFixed(0);
+            statusNotifier.value = '${formatSize(sent)} / ${formatSize(total)}  ($pct%)';
+          },
+        ),
       );
       progressNotifier.value = 1.0;
       statusNotifier.value = 'Done';

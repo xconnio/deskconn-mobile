@@ -146,15 +146,44 @@ class DesktopConnectionManager {
   /// Closes every desktop session the user has open, e.g. from the
   /// notification's Disconnect action.
   Future<void> disconnectAll() async {
-    for (final realm in Set.of(activeRealms.value)) {
+    // Suspended desktops too, so that coming back doesn't reconnect them.
+    for (final realm in {...activeRealms.value, ..._suspendedRealms}) {
       await release(realm);
       _userDisconnects.add(realm);
     }
   }
 
+  final Set<String> _suspendedRealms = {};
+
+  /// The realms closed while the app is in the background, to reconnect on its return.
+  Set<String> get suspendedRealms => Set.unmodifiable(_suspendedRealms);
+
+  /// Closes [realm]'s connection while the app is in the background with nothing needing it,
+  /// so the phone can sleep. Unlike [release], it stays known: [resumeSuspended] reconnects it.
+  Future<void> suspend(String realm) async {
+    if (_connections['session:$realm'] == null) return;
+    _log('suspend realm=$realm');
+    _suspendedRealms.add(realm);
+    await _release(realm, forget: false);
+  }
+
+  /// Reconnects the realms [suspend] closed, now the app is back on screen, and returns them.
+  /// Without a network they stay suspended, for a later call once it is back.
+  Set<String> resumeSuspended() {
+    if (!ConnectivityService().hasConnection) return const {};
+    final realms = Set.of(_suspendedRealms);
+    _suspendedRealms.clear();
+    for (final realm in realms) {
+      final config = _savedConfigs[realm];
+      if (config != null && _connections['session:$realm'] == null) unawaited(_reconnectRealm(config));
+    }
+    return realms;
+  }
+
   @visibleForTesting
-  void cacheConnection(String realm, DesktopConnection connection) {
+  void cacheConnection(String realm, DesktopConnection connection, {DesktopConnectionConfig? config}) {
     _connections['session:$realm'] = connection;
+    if (config != null) _savedConfigs[realm] = config;
     _publishActive();
   }
 
@@ -295,6 +324,7 @@ class DesktopConnectionManager {
     required String privateKey,
     bool remember = true,
   }) {
+    _suspendedRealms.remove(realm);
     if (remember) {
       _savedConfigs[realm] = DesktopConnectionConfig(
         realm: realm,
@@ -627,7 +657,7 @@ class DesktopConnectionManager {
       for (final key in _pendingConnections.keys)
         if (key.startsWith('session:')) key.substring('session:'.length),
       for (final realm in _savedConfigs.keys)
-        if (_everConnectedRealms.contains('session:$realm')) realm,
+        if (_everConnectedRealms.contains('session:$realm') && !_suspendedRealms.contains(realm)) realm,
     };
 
     if (realmsToReconnect.isNotEmpty) {
@@ -802,7 +832,10 @@ class DesktopConnectionManager {
 
   /// Closes the realm's session and forgets it, so later network switches
   /// don't reconnect a desktop the user has left, released or removed.
-  Future<void> release(String realm) => _release(realm, forget: true);
+  Future<void> release(String realm) {
+    _suspendedRealms.remove(realm);
+    return _release(realm, forget: true);
+  }
 
   Future<void> _release(String realm, {required bool forget}) async {
     final key = 'session:$realm';
