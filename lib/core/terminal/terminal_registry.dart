@@ -46,10 +46,11 @@ class TerminalGroup extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Closes a tab, ending its session on the desktop.
   void closeTab(String id) {
     final index = _tabs.indexWhere((t) => t.id == id);
     if (index == -1) return;
-    _tabs.removeAt(index);
+    _tabs.removeAt(index).controller.dispose();
     if (_activeId == id) {
       _activeId = _tabs.isEmpty ? null : _tabs[index.clamp(0, _tabs.length - 1)].id;
     }
@@ -66,13 +67,13 @@ class TerminalGroup extends ChangeNotifier {
     notifyListeners();
   }
 
-  void closeAll() {
-    for (final tab in _tabs) {
-      tab.controller.dispose();
-    }
+  /// Closes every tab, done once their sessions are ended on the desktop.
+  Future<void> closeAll() async {
+    final closing = [for (final tab in _tabs) tab.controller.close()];
     _tabs.clear();
     _activeId = null;
     notifyListeners();
+    await Future.wait(closing);
   }
 }
 
@@ -96,9 +97,11 @@ class TerminalRegistry {
     return group;
   }
 
-  void closeTerminal(String realm) {
+  /// Closes the realm's terminals and then, unless [release] is false, its connection, which
+  /// ending their sessions needs.
+  Future<void> closeTerminal(String realm, {bool release = true}) async {
     final group = _groups.remove(realm);
-    group?.closeAll();
-    unawaited(DesktopConnectionManager().release(realm));
+    await group?.closeAll();
+    if (release) await DesktopConnectionManager().release(realm);
   }
 }

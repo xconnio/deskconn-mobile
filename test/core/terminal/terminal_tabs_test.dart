@@ -18,7 +18,7 @@ class _FakeTerminalController extends TerminalController {
   bool get isReady => true;
 
   @override
-  void dispose() => disposed = true;
+  void dispose({bool endSession = true}) => disposed = true;
 }
 
 void main() {

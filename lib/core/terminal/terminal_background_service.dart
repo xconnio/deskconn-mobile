@@ -92,12 +92,14 @@ class DesktopSessionForeground {
   Future<void> disconnect() async {
     final manager = DesktopConnectionManager();
     final realms = Set.of(manager.activeRealms.value);
-    // Disconnect first: closing a terminal releases its realm too, which would
-    // leave disconnectAll nothing to report to the screens showing it.
+    // Terminals first, while their sessions can still be ended on the desktops, keeping the
+    // connections for disconnectAll to report to the screens showing them.
+    // A connection that only looks alive mustn't hold the disconnect up: sessions not ended in
+    // time are ended the next time their terminal opens.
+    await Future.wait([
+      for (final realm in realms) TerminalRegistry().closeTerminal(realm, release: false),
+    ]).timeout(const Duration(seconds: 6), onTimeout: () => const []);
     await manager.disconnectAll();
-    for (final realm in realms) {
-      TerminalRegistry().closeTerminal(realm);
-    }
     _stopTimer?.cancel();
     _stopTimer = null;
     _enqueue(_stop);

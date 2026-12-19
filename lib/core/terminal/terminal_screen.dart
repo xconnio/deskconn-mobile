@@ -15,6 +15,7 @@ import 'package:xterm/ui.dart' hide TerminalController;
 import 'package:xterm/ui.dart' as xterm show SelectionMode, TerminalController;
 import 'terminal_controller.dart';
 import 'terminal_launcher.dart';
+import 'terminal_session_store.dart';
 import 'terminal_link_highlighter.dart';
 import 'terminal_links.dart';
 import 'terminal_registry.dart';
@@ -74,7 +75,41 @@ class _TerminalTabsViewState extends State<TerminalTabsView> {
     _group = TerminalRegistry().groupFor(widget.realm);
     _group.pruneInactive();
     _group.addListener(_onGroupChanged);
-    if (_group.isEmpty) unawaited(_addTab());
+    if (_group.isEmpty) unawaited(_openTabs());
+  }
+
+  /// Opens the sessions the app had open on this desktop, which still run there, or a new one.
+  Future<void> _openTabs() async {
+    setState(() => _addingTab = true);
+    final List<StoredTerminalSession> restorable;
+    try {
+      restorable = await restorableTerminalSessions(
+        realm: widget.realm,
+        desktopName: widget.desktopName,
+        webRtcEnabled: widget.webRtcEnabled,
+      );
+    } finally {
+      if (mounted) setState(() => _addingTab = false);
+    }
+    if (!mounted || !_group.isEmpty) return;
+    if (restorable.isEmpty) return _addTab();
+    for (final session in restorable) {
+      try {
+        final controller = await startNewTerminalTab(
+          realm: widget.realm,
+          desktopName: widget.desktopName,
+          webRtcEnabled: widget.webRtcEnabled,
+          resume: session,
+        );
+        if (!mounted) {
+          // The user left before seeing it: it runs on, to come back to next time.
+          controller.dispose(endSession: false);
+          return;
+        }
+        _group.addTab(controller);
+      } catch (_) {}
+    }
+    if (mounted && _group.isEmpty) await _addTab();
   }
 
   @override
@@ -597,7 +632,9 @@ class _TerminalPaneState extends State<TerminalPane> with WidgetsBindingObserver
     widget.controller.onStarted = null;
     widget.controller.onExit = null;
     widget.controller.onError = null;
-    widget.controller.dispose();
+    // Leaving the screen leaves a persistent session running, to come back to: only closing its
+    // tab ends it (see TerminalGroup.closeTab).
+    widget.controller.dispose(endSession: false);
     _linkRepaint.dispose();
     _xtermController.removeListener(_syncSelection);
     _xtermController.dispose();
