@@ -78,7 +78,7 @@ Future<void> main() async {
 
     switch (call.method) {
       case 'closeTerminal':
-        if (realm != null) TerminalRegistry().closeTerminal(realm);
+        if (realm != null) unawaited(TerminalRegistry().closeTerminal(realm));
       case 'openTerminal':
         if (realm != null) {
           final group = TerminalRegistry().getActive(realm);

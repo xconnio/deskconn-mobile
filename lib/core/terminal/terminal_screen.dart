@@ -15,6 +15,9 @@ import 'package:xterm/ui.dart' hide TerminalController;
 import 'package:xterm/ui.dart' as xterm show SelectionMode, TerminalController;
 import 'terminal_controller.dart';
 import 'terminal_launcher.dart';
+import 'terminal_session_store.dart';
+import 'terminal_sessions_sheet.dart';
+import 'terminal_stream.dart' show TerminalSessionInfo;
 import 'terminal_link_highlighter.dart';
 import 'terminal_links.dart';
 import 'terminal_registry.dart';
@@ -74,7 +77,113 @@ class _TerminalTabsViewState extends State<TerminalTabsView> {
     _group = TerminalRegistry().groupFor(widget.realm);
     _group.pruneInactive();
     _group.addListener(_onGroupChanged);
-    if (_group.isEmpty) unawaited(_addTab());
+    if (_group.isEmpty) unawaited(_openTabs());
+  }
+
+  /// Resumes what runs on the desktop: its one session straight away, a choice among several, or
+  /// a new session when none runs (or the desktop can't list them).
+  Future<void> _openTabs() async {
+    setState(() => _addingTab = true);
+    final RunningSessions? running;
+    try {
+      running = await sessionsToResume(
+        realm: widget.realm,
+        desktopName: widget.desktopName,
+        webRtcEnabled: widget.webRtcEnabled,
+      );
+    } finally {
+      if (mounted) setState(() => _addingTab = false);
+    }
+    if (!mounted || !_group.isEmpty) return;
+    final sessions = running?.sessions ?? const <TerminalSessionInfo>[];
+    if (running == null || sessions.isEmpty) return _addTab();
+    if (sessions.length == 1 && !running.elsewhere(sessions.single)) {
+      await _resume([sessions.single], running);
+      if (mounted && _group.isEmpty) await _addTab();
+      return;
+    }
+    await _chooseAtStart(running);
+  }
+
+  /// The sessions running, to resume one, all, or start anew. Dismissing it leaves the terminal.
+  Future<void> _chooseAtStart(RunningSessions running) async {
+    // The list as last loaded, which ending a session in it changes.
+    var latest = running.sessions;
+    List<TerminalSessionInfo> resumable() => [
+      for (final session in latest)
+        if (!running.elsewhere(session)) session,
+    ];
+    _sessionsOpen = true;
+    Object? choice;
+    try {
+      choice = await showModalBottomSheet<Object>(
+        context: context,
+        backgroundColor: DeskconnTerminal.bar,
+        isScrollControlled: true,
+        useSafeArea: true,
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+        builder: (sheetContext) => TerminalSessionsSheet(
+          desktopName: widget.desktopName,
+          load: () async => latest = await runningTerminalSessions(
+            realm: widget.realm,
+            desktopName: widget.desktopName,
+            webRtcEnabled: widget.webRtcEnabled,
+          ),
+          openHere: () => const {},
+          mine: running.mine.keys.toSet(),
+          onChoose: (choice) => Navigator.of(sheetContext).pop(choice),
+          onEnd: (session) => endTerminalSession(
+            realm: widget.realm,
+            desktopName: widget.desktopName,
+            webRtcEnabled: widget.webRtcEnabled,
+            id: session.id,
+          ),
+          // Only when some session isn't open on another device: taking them all over at once
+          // would surprise.
+          onResumeAll: resumable().isEmpty ? null : () => Navigator.of(sheetContext).pop(const ResumeAllSessions()),
+          onNew: () => Navigator.of(sheetContext).pop(const StartNewSession()),
+        ),
+      );
+    } finally {
+      _sessionsOpen = false;
+    }
+    if (!mounted) return;
+    switch (choice) {
+      case OpenSession():
+        await _openSession(choice);
+      case ResumeAllSessions():
+        await _resume(resumable(), running);
+        if (mounted && _group.isEmpty) await _addTab();
+      case StartNewSession():
+        await _addTab();
+      default:
+        if (_group.isEmpty) _close();
+    }
+  }
+
+  /// Opens [sessions] in tabs, with this app's tokens for the ones it had open.
+  Future<void> _resume(List<TerminalSessionInfo> sessions, RunningSessions running) async {
+    setState(() => _addingTab = true);
+    try {
+      for (final session in sessions) {
+        try {
+          final controller = await startNewTerminalTab(
+            realm: widget.realm,
+            desktopName: widget.desktopName,
+            webRtcEnabled: widget.webRtcEnabled,
+            resume: StoredTerminalSession(id: session.id, token: running.mine[session.id] ?? ''),
+          );
+          if (!mounted) {
+            // The user left before seeing it: it runs on, to come back to next time.
+            controller.dispose(endSession: false);
+            return;
+          }
+          _group.addTab(controller);
+        } catch (_) {}
+      }
+    } finally {
+      if (mounted) setState(() => _addingTab = false);
+    }
   }
 
   @override
@@ -85,11 +194,96 @@ class _TerminalTabsViewState extends State<TerminalTabsView> {
 
   void _onGroupChanged() {
     if (!mounted) return;
-    if (_group.isEmpty) {
+    // With the sessions sheet open, closing waits for it (see _showSessions).
+    if (_group.isEmpty && !_sessionsOpen) {
       _close();
       return;
     }
     setState(() {});
+  }
+
+  bool _sessionsOpen = false;
+
+  /// Lists the sessions running on the desktop, to open one in a tab or end it.
+  Future<void> _showSessions() async {
+    // Tabs still opening could be for a session picked here.
+    if (_addingTab) return;
+    final mine = await TerminalSessionStore.instance.sessions(widget.realm);
+    if (!mounted) return;
+    _sessionsOpen = true;
+    final SessionChoice? choice;
+    try {
+      choice = await showModalBottomSheet<SessionChoice>(
+        context: context,
+        backgroundColor: DeskconnTerminal.bar,
+        isScrollControlled: true,
+        useSafeArea: true,
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+        builder: (sheetContext) => TerminalSessionsSheet(
+          desktopName: widget.desktopName,
+          load: () => runningTerminalSessions(
+            realm: widget.realm,
+            desktopName: widget.desktopName,
+            webRtcEnabled: widget.webRtcEnabled,
+          ),
+          openHere: () => {for (final tab in _group.tabs) ?tab.controller.sessionId},
+          mine: {for (final session in mine) session.id},
+          onChoose: (choice) => Navigator.of(sheetContext).pop(choice),
+          // A tab showing it closes once the desktop reports the session ended.
+          onEnd: (session) => endTerminalSession(
+            realm: widget.realm,
+            desktopName: widget.desktopName,
+            webRtcEnabled: widget.webRtcEnabled,
+            id: session.id,
+          ),
+        ),
+      );
+    } finally {
+      _sessionsOpen = false;
+    }
+    if (!mounted) return;
+    if (choice is OpenSession) {
+      await _openSession(choice);
+    } else if (_group.isEmpty) {
+      _close();
+    }
+  }
+
+  Future<void> _openSession(OpenSession choice) async {
+    final open = _group.tabs.where((tab) => tab.controller.sessionId == choice.session.id).firstOrNull;
+    if (open != null) {
+      _group.selectTab(open.id);
+      return;
+    }
+    setState(() => _addingTab = true);
+    try {
+      // The token the app has for it, if it had it open, attaches without a takeover.
+      final stored = (await TerminalSessionStore.instance.sessions(
+        widget.realm,
+      )).where((session) => session.id == choice.session.id).firstOrNull;
+      final controller = await startNewTerminalTab(
+        realm: widget.realm,
+        desktopName: widget.desktopName,
+        webRtcEnabled: widget.webRtcEnabled,
+        resume: StoredTerminalSession(id: choice.session.id, token: stored?.token ?? ''),
+        takeover: choice.takeover,
+      );
+      if (!mounted) {
+        controller.dispose(endSession: false);
+        return;
+      }
+      _group.addTab(controller);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content: Text('Could not open the session: $e')));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _addingTab = false);
+        // The last tab closed while the sheet was open, and none opened instead.
+        if (_group.isEmpty) _close();
+      }
+    }
   }
 
   void _close() {
@@ -145,6 +339,7 @@ class _TerminalTabsViewState extends State<TerminalTabsView> {
               onSelect: _group.selectTab,
               onClose: _group.closeTab,
               onAdd: _addTab,
+              onSessions: _showSessions,
               onBeforeSwitch: () => _keyboardOpenOnSwitch = View.of(context).viewInsets.bottom > 0,
             ),
             Expanded(
@@ -184,6 +379,7 @@ class _TerminalTabBar extends StatelessWidget {
   final void Function(String id) onSelect;
   final void Function(String id) onClose;
   final VoidCallback onAdd;
+  final VoidCallback onSessions;
   final VoidCallback onBeforeSwitch;
 
   const _TerminalTabBar({
@@ -194,6 +390,7 @@ class _TerminalTabBar extends StatelessWidget {
     required this.onSelect,
     required this.onClose,
     required this.onAdd,
+    required this.onSessions,
     required this.onBeforeSwitch,
   });
 
@@ -312,6 +509,14 @@ class _TerminalTabBar extends StatelessWidget {
                   icon: const Icon(Icons.add_rounded, size: 24, color: DeskconnTerminal.text),
                 ),
           const Spacer(),
+          IconButton(
+            onPressed: () {
+              onBeforeSwitch();
+              onSessions();
+            },
+            tooltip: 'Sessions',
+            icon: const Icon(Icons.history_rounded, size: 22, color: DeskconnTerminal.text),
+          ),
           IconButton(
             onPressed: () => _showSwitcher(context),
             tooltip: 'Tabs',
@@ -597,7 +802,9 @@ class _TerminalPaneState extends State<TerminalPane> with WidgetsBindingObserver
     widget.controller.onStarted = null;
     widget.controller.onExit = null;
     widget.controller.onError = null;
-    widget.controller.dispose();
+    // Leaving the screen leaves a persistent session running, to come back to: only closing its
+    // tab ends it (see TerminalGroup.closeTab).
+    widget.controller.dispose(endSession: false);
     _linkRepaint.dispose();
     _xtermController.removeListener(_syncSelection);
     _xtermController.dispose();
@@ -678,6 +885,19 @@ class _TerminalPaneState extends State<TerminalPane> with WidgetsBindingObserver
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 24),
+                if (widget.controller.needsTakeover(_startError)) ...[
+                  FilledButton(
+                    onPressed: () {
+                      setState(() {
+                        _startError = null;
+                        _isLoading = true;
+                      });
+                      unawaited(widget.controller.takeOver());
+                    },
+                    child: const Text('Open here'),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 OutlinedButton(
                   onPressed: _close,
                   style: OutlinedButton.styleFrom(
