@@ -55,6 +55,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
               controller: emailCtrl,
               focusNode: _emailCheck.focusNode,
               keyboardType: TextInputType.emailAddress,
+              inputFormatters: emailInputFormatters,
               textInputAction: TextInputAction.done,
               onSubmitted: (_) => FocusScope.of(context).unfocus(),
               onChanged: (value) {

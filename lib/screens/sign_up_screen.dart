@@ -69,6 +69,7 @@ class _SignUpScreenState extends State<SignUpScreen> {
               controller: emailCtrl,
               focusNode: _emailCheck.focusNode,
               keyboardType: TextInputType.emailAddress,
+              inputFormatters: emailInputFormatters,
               textInputAction: TextInputAction.next,
               onSubmitted: (_) => nameFocus.requestFocus(),
               onChanged: (value) {
