@@ -138,6 +138,7 @@ class _InviteDialogState extends State<_InviteDialog> {
             focusNode: _emailCheck.focusNode,
             autofocus: true,
             keyboardType: TextInputType.emailAddress,
+            inputFormatters: emailInputFormatters,
             autocorrect: false,
             decoration: InputDecoration(labelText: 'Email', errorText: _emailError),
             onChanged: (value) {

@@ -88,6 +88,7 @@ class _SignInScreenState extends State<SignInScreen> {
               controller: emailCtrl,
               focusNode: _emailCheck.focusNode,
               keyboardType: TextInputType.emailAddress,
+              inputFormatters: emailInputFormatters,
               textInputAction: TextInputAction.next,
               onSubmitted: (_) => passFocus.requestFocus(),
               // The email check owns the email error; the password field leaves it alone.

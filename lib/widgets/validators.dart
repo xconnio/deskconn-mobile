@@ -1,3 +1,9 @@
+import 'package:flutter/services.dart';
+
+/// Email fields drop spaces as they come in: an address has none, and one a keyboard or autofill
+/// adds, such as after the address, would otherwise make it fail.
+final List<TextInputFormatter> emailInputFormatters = [FilteringTextInputFormatter.deny(RegExp(r'\s'))];
+
 class Validators {
   static const passwordRequirement =
       'Password should be at least 8 characters and include uppercase, lowercase, number, and special character.';

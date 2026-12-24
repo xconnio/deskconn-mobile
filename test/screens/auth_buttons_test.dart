@@ -201,4 +201,21 @@ void main() {
       });
     }
   });
+
+  group('email fields drop spaces as they come in', () {
+    for (final (name, screen) in [
+      ('Sign in', const SignInScreen()),
+      ('Create account', const SignUpScreen()),
+      ('Forgot password', const ForgotPasswordScreen()),
+    ]) {
+      testWidgets(name, (tester) async {
+        await _pump(tester, screen);
+
+        await tester.enterText(_field('Email'), ' name@example.com ');
+        await tester.pump();
+
+        expect(tester.widget<TextField>(_field('Email')).controller!.text, 'name@example.com');
+      });
+    }
+  });
 }
