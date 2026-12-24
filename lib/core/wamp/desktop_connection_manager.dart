@@ -1,3 +1,4 @@
+import 'package:deskconn_mobile_app/core/app_foreground.dart';
 import 'dart:async';
 
 import 'package:deskconn_mobile_app/core/auth/standalone_login.dart';
@@ -79,9 +80,41 @@ class DesktopConnectionManager {
   static final DesktopConnectionManager _instance = DesktopConnectionManager._();
   factory DesktopConnectionManager() => _instance;
   DesktopConnectionManager._() {
-    ConnectivityService().onNetworkChanged.listen((_) => _handleNetworkChanged());
+    ConnectivityService().onNetworkChanged.listen((_) {
+      _wakeDirectPolls();
+      _handleNetworkChanged();
+    });
     ConnectivityService().onConnectivityProbe.listen((_) => unawaited(_runHeartbeat()));
-    Timer.periodic(_heartbeatInterval, (_) => unawaited(_runHeartbeat()));
+    AppForeground.instance.isForeground.addListener(() {
+      if (!AppForeground.instance.isForeground.value) return;
+      // Back on screen: the next heartbeat comes at the quick pace, if not sooner already. The
+      // app checks its sessions on resuming anyway (see verifyConnections).
+      _scheduleHeartbeat(notLaterThan: heartbeatInterval(foreground: true));
+      _wakeDirectPolls();
+    });
+    _scheduleHeartbeat();
+  }
+
+  Timer? _heartbeatTimer;
+  DateTime? _heartbeatDue;
+
+  /// Runs the routine heartbeat at [heartbeatInterval] for whether the app is on screen. Going to
+  /// the background leaves the next one where it is; the ones after come at the slow pace.
+  void _scheduleHeartbeat({Duration? notLaterThan}) {
+    final now = DateTime.now();
+    var wait = heartbeatInterval(foreground: AppForeground.instance.isForeground.value);
+    final due = _heartbeatDue;
+    if (notLaterThan != null && due != null) {
+      final remaining = due.difference(now);
+      wait = remaining < notLaterThan ? (remaining.isNegative ? Duration.zero : remaining) : notLaterThan;
+    }
+    _heartbeatTimer?.cancel();
+    _heartbeatDue = now.add(wait);
+    _heartbeatTimer = Timer(wait, () {
+      _heartbeatDue = null;
+      unawaited(_runHeartbeat());
+      _scheduleHeartbeat();
+    });
   }
 
   final Map<String, DesktopConnection> _connections = {};
@@ -143,7 +176,12 @@ class DesktopConnectionManager {
   /// The realms whose new calls currently take a direct path, so screens can show it.
   final ValueNotifier<Set<String>> directRealms = ValueNotifier(const {});
 
-  static const _heartbeatInterval = Duration(seconds: 8);
+  /// How often the routine heartbeat checks each desktop: often on screen, where the user sees a
+  /// drop, and rarely in the background, where it would only keep the radio awake.
+  @visibleForTesting
+  static Duration heartbeatInterval({required bool foreground}) =>
+      foreground ? const Duration(seconds: 8) : const Duration(seconds: 30);
+
   static const _heartbeatTimeout = Duration(seconds: 5);
   static const heartbeatMaxMisses = 3;
 
@@ -491,6 +529,28 @@ class DesktopConnectionManager {
   static const _directPollInterval = Duration(seconds: 2);
   static const _directUnsupportedRecheck = Duration(seconds: 30);
 
+  Completer<void> _directWake = Completer();
+
+  /// Has every direct-path poll check again now: after a network change, a return to the screen,
+  /// or a connection ending, whose poll then stops.
+  void _wakeDirectPolls() {
+    final wake = _directWake;
+    _directWake = Completer();
+    wake.complete();
+  }
+
+  /// Waits [_directPollInterval], or less if woken. While the app is in the background it waits
+  /// on until the app is back on screen, as nobody sees the path there, unless [connection] has
+  /// ended meanwhile.
+  Future<void> _nextDirectPoll(String key, DesktopConnection connection) async {
+    await Future.any([Future<void>.delayed(_directPollInterval), _directWake.future]);
+    while (!AppForeground.instance.isForeground.value &&
+        _connections[key] == connection &&
+        connection.session.isConnected()) {
+      await _directWake.future;
+    }
+  }
+
   /// Follows the managed direct path while the hub session stays usable, so the
   /// P2P indicator reflects the path new calls actually take.
   @visibleForTesting
@@ -508,7 +568,7 @@ class DesktopConnectionManager {
         } catch (e) {
           // One failed poll is not the end of the path: try again while the session lives.
           _log('direct poll failed realm=$realm error=$e');
-          await Future<void>.delayed(_directPollInterval);
+          await _nextDirectPoll(key, connection);
           continue;
         }
         if (_connections[key] != connection) return;
@@ -537,7 +597,7 @@ class DesktopConnectionManager {
             unsupportedSince = null;
           }
         }
-        await Future<void>.delayed(_directPollInterval);
+        await _nextDirectPoll(key, connection);
       }
     } catch (e) {
       _log('direct poll failed realm=$realm error=$e');
@@ -727,6 +787,7 @@ class DesktopConnectionManager {
     if (_connections[key] != connection) return;
     _connections.remove(key);
     _publishActive();
+    _wakeDirectPolls();
     final realm = key.startsWith('session:') ? key.substring('session:'.length) : key;
     _log('$reason realm=$realm p2p=${connection.isP2P} active=${_connections.length}');
     _setAgentOnline(connection, false);
@@ -752,6 +813,7 @@ class DesktopConnectionManager {
     final connection = _connections.remove(key);
     _publishActive();
     if (connection != null) {
+      _wakeDirectPolls();
       _log('release realm=$realm p2p=${connection.isP2P} remaining=${_connections.length}');
       _setAgentOnline(connection, false);
       final hadDirect = connection.webRtcSession != null || connection.negotiatesDirect;

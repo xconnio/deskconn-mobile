@@ -1,3 +1,4 @@
+import 'package:deskconn_mobile_app/core/app_foreground.dart';
 import 'dart:async';
 import 'dart:ui';
 
@@ -38,6 +39,7 @@ final scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  AppForeground.instance.start();
 
   // firebase_core/firebase_crashlytics have no Linux/Windows implementation
   // (DefaultFirebaseOptions.currentPlatform only covers android/iOS) — skip
