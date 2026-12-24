@@ -38,7 +38,22 @@ class TerminalController {
   void Function()? onReconnected;
   bool ctrl = false;
   bool alt = false;
-  bool _running = false;
+  bool _runningValue = false;
+
+  bool get _running => _runningValue;
+  set _running(bool value) {
+    if (_runningValue == value) return;
+    _runningValue = value;
+    activity.value = value;
+  }
+
+  /// Whether the tab runs, for those that follow it while no screen shows it (see TerminalGroup).
+  final ValueNotifier<bool> activity = ValueNotifier(false);
+
+  final List<VoidCallback> _exitListeners = [];
+
+  /// Called once the tab is done, as [onExit] is, whether or not a screen shows it.
+  void addExitListener(VoidCallback listener) => _exitListeners.add(listener);
   bool _disposed = false;
   bool _reconnecting = false;
   bool _exitFired = false;
@@ -94,6 +109,10 @@ class TerminalController {
     final callback = onExit;
     onExit = null;
     callback?.call();
+    for (final listener in List.of(_exitListeners)) {
+      listener();
+    }
+    _exitListeners.clear();
   }
 
   Future<void> start() async {
@@ -101,7 +120,11 @@ class TerminalController {
     await _connectAndRun();
   }
 
+  bool _connecting = false;
+
   Future<void> _connectAndRun() async {
+    if (_suspended || _connecting) return;
+    _connecting = true;
     _running = true;
     try {
       final connection =
@@ -140,6 +163,8 @@ class TerminalController {
       } else {
         onError?.call(error);
       }
+    } finally {
+      _connecting = false;
     }
   }
 
@@ -162,7 +187,7 @@ class TerminalController {
     _reattachRetries++;
     _running = true;
     Future<void>.delayed(pause, () {
-      if (!_disposed) unawaited(_attemptReconnect());
+      if (!_disposed && !_suspended) unawaited(_attemptReconnect());
     });
   }
 
@@ -191,16 +216,25 @@ class TerminalController {
     }
     _attachedAt = DateTime.now();
     _takeover = false;
-    _attachment = attachment;
     _sessionId = attachment.session;
     _token = attachment.token;
     unawaited(_remember());
+    final firstStart = !reattach || _restoring;
+    if (_suspended) {
+      // The app went to the background while this was attaching: let go of it again, to attach
+      // to on [resume].
+      _seen = attachment.seen;
+      await attachment.detach();
+      _restoring = false;
+      if (firstStart) onStarted?.call();
+      return;
+    }
+    _attachment = attachment;
     if (reattach && attachment.historyGap) {
       // The snapshot clears the screen: what's on it goes to the scrollback first.
       _write('\r\n[Some output while disconnected is no longer kept]\r\n${'\r\n' * terminal.viewHeight}');
     }
     _listenForInput();
-    final firstStart = !reattach || _restoring;
     _restoring = false;
     if (firstStart) onStarted?.call();
   }
@@ -312,6 +346,25 @@ class TerminalController {
     onStarted?.call();
   }
 
+  bool _suspended = false;
+
+  /// Lets go of the persistent session while the app is in the background, leaving it running on
+  /// the desktop; [resume] attaches to it again. An older shell can't be let go of: it keeps its
+  /// connection instead (see [BackgroundWork]).
+  Future<void> suspend() async {
+    // An older shell that is running keeps its connection, and with it its desktop. A tab that
+    // isn't running, such as one whose shell exited, has nothing to come back to.
+    if (_disposed || _shellHandle != null || !_running) return;
+    // Suspended even while reattaching, which then stops until [resume].
+    _suspended = true;
+    final attachment = _attachment;
+    if (attachment == null) return;
+    _seen = attachment.seen;
+    _attachment = null;
+    _resizeTimer?.cancel();
+    await attachment.detach();
+  }
+
   /// Whether opening this tab's session was refused as it is open on another device.
   bool needsTakeover(Object? error) =>
       error is TerminalRefused && error.code == TerminalRefusal.attached && _sessionId != null;
@@ -321,6 +374,14 @@ class TerminalController {
     if (_disposed || _sessionId == null) return;
     _takeover = true;
     await _connectAndRun();
+  }
+
+  /// Attaches again to the session [suspend] let go of, with the output missed meanwhile.
+  Future<void> resume() async {
+    if (_disposed || !_suspended) return;
+    _suspended = false;
+    // One still attaching goes on, now to keep what it attaches to.
+    if (!_connecting && _attachment == null) await _connectAndRun();
   }
 
   void _listenForInput() {
@@ -346,12 +407,17 @@ class TerminalController {
   }
 
   Future<void> _attemptReconnect() async {
-    if (_disposed || _reconnecting) return;
+    if (_disposed || _reconnecting || _suspended) return;
     _reconnecting = true;
     onReconnecting?.call();
     if (_persistent != true) terminal.write('\r\n[Reconnecting…]\r\n');
 
     while (!_disposed) {
+      // Suspended meanwhile: the app is in the background, and [resume] attaches again.
+      if (_suspended) {
+        _reconnecting = false;
+        return;
+      }
       if (!ConnectivityService().hasConnection) {
         await Future.delayed(_reconnectDelay);
         continue;

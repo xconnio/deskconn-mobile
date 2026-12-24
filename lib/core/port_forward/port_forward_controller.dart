@@ -1,3 +1,4 @@
+import 'package:deskconn_mobile_app/core/background/background_work.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -66,6 +67,33 @@ class PortForwardController extends ChangeNotifier {
   var _nextId = 0;
 
   List<PortForwardRule> get rules => List.unmodifiable(_rules);
+
+  @override
+  void notifyListeners() {
+    _syncBackgroundWork();
+    super.notifyListeners();
+  }
+
+  /// Running forwards need the desktop's connection even while the app is in the background.
+  void _syncBackgroundWork() {
+    final running = _rules.where((rule) => rule.isRunning).toList();
+    final id = 'ports:$realm';
+    if (running.isEmpty) {
+      BackgroundWork.instance.remove(id);
+      return;
+    }
+    final single = running.length == 1 ? running.single : null;
+    BackgroundWork.instance.add(
+      BackgroundWorkItem(
+        id: id,
+        realm: realm,
+        kind: BackgroundWorkKind.portForward,
+        count: running.length,
+        localPort: single?.localPort,
+        remotePort: single?.remotePort,
+      ),
+    );
+  }
 
   String get _prefsKey => 'port_forward_rules_$realm';
 

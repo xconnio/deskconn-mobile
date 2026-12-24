@@ -60,6 +60,7 @@ class MainActivity : FlutterActivity() {
             (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
         }
         pendingSharedFiles = if (relaunched) emptyList() else consumeSharedFiles(intent)
+        if (!relaunched) openTarget(intent)?.let { deliverOpenTarget(it) }
         if (engineReused) setFrameworkHandlesBack(true)
         if (dartAskedForShares && pendingSharedFiles.isNotEmpty()) {
             val files = pendingSharedFiles
@@ -95,6 +96,11 @@ class MainActivity : FlutterActivity() {
             return
         }
 
+        openTarget(intent)?.let {
+            deliverOpenTarget(it)
+            return
+        }
+
         val realm = intent.getStringExtra("realm") ?: return
         val method = when (intent.action) {
             "deskconn.OPEN_Terminal" -> "openTerminal"
@@ -104,6 +110,27 @@ class MainActivity : FlutterActivity() {
         flutterEngine?.dartExecutor?.binaryMessenger?.let {
             MethodChannel(it, shellChannel).invokeMethod(method, mapOf("realm" to realm))
         }
+    }
+
+    // A tap on the notification: the desktop and app it describes. Taken from the intent once, so a
+    // relaunch doesn't open it again.
+    private fun openTarget(intent: Intent?): Map<String, String>? {
+        if (intent?.action != AppNotification.ACTION_OPEN_TARGET) return null
+        val realm = intent.getStringExtra("realm") ?: return null
+        val target = mutableMapOf("realm" to realm)
+        intent.getStringExtra("app")?.let { target["app"] = it }
+        intent.action = null
+        return target
+    }
+
+    private fun deliverOpenTarget(target: Map<String, String>) {
+        val messenger = flutterEngine?.dartExecutor?.binaryMessenger
+        if (!dartAskedForOpenTarget || messenger == null) {
+            // Dart isn't listening yet: it asks with takeOpenTarget once it starts.
+            pendingOpenTarget = target
+            return
+        }
+        MethodChannel(messenger, notifChannel).invokeMethod("open", target)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -133,8 +160,47 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, notifChannel)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "show" -> { showNotification(call.argument<String>("text") ?: "Connected to your desktop"); result.success(null) }
+                    "show" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val target = call.argument<Map<String, Any?>>("target")
+                        showNotification(
+                            AppNotification.Content(
+                                title = call.argument<String>("title") ?: "Deskconn",
+                                text = call.argument<String>("text") ?: "Connected to your desktop",
+                                lines = call.argument<List<String>>("lines") ?: emptyList(),
+                                progress = call.argument<Int>("progress"),
+                                targetRealm = target?.get("realm") as? String,
+                                targetApp = target?.get("app") as? String,
+                            )
+                        )
+                        result.success(null)
+                    }
                     "hide" -> { hideNotification(); result.success(null) }
+                    "finished" -> {
+                        @Suppress("UNCHECKED_CAST")
+                        val target = call.argument<Map<String, Any?>>("target")
+                        AppNotification.showFinished(
+                            this,
+                            call.argument<Int>("id") ?: 0,
+                            AppNotification.Content(
+                                title = call.argument<String>("title") ?: "Deskconn",
+                                text = call.argument<String>("text") ?: "",
+                                targetRealm = target?.get("realm") as? String,
+                                targetApp = target?.get("app") as? String,
+                            ),
+                            opensDownloads = call.argument<Boolean>("opensDownloads") ?: false,
+                            openFileUri = call.argument<String>("openFileUri"),
+                            openFileMime = call.argument<String>("openFileUri")?.let {
+                                mimeTypeOf(android.net.Uri.parse(it), call.argument<String>("openFileName") ?: "")
+                            } ?: "*/*",
+                        )
+                        result.success(null)
+                    }
+                    "takeOpenTarget" -> {
+                        dartAskedForOpenTarget = true
+                        result.success(pendingOpenTarget)
+                        pendingOpenTarget = null
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -142,6 +208,41 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, fileChannel)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "findInDownloads" -> {
+                        val filename = call.argument<String>("filename") ?: run {
+                            result.error("INVALID_ARGS", "filename required", null); return@setMethodCallHandler
+                        }
+                        val size = call.argument<Number>("size")?.toLong() ?: run {
+                            result.error("INVALID_ARGS", "size required", null); return@setMethodCallHandler
+                        }
+                        try {
+                            result.success(findInDownloads(filename, size))
+                        } catch (e: Exception) {
+                            result.success(null)
+                        }
+                    }
+                    "openFile" -> {
+                        val uri = call.argument<String>("uri")
+                        val name = call.argument<String>("name") ?: ""
+                        if (uri == null) { result.success(false); return@setMethodCallHandler }
+                        try {
+                            val parsed = android.net.Uri.parse(uri)
+                            startActivity(AppNotification.openFileIntent(parsed, mimeTypeOf(parsed, name)))
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "openDownloads" -> {
+                        try {
+                            startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                            })
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
                     "saveToDownloads" -> {
                         val filename = call.argument<String>("filename") ?: run {
                             result.error("INVALID_ARGS", "filename required", null); return@setMethodCallHandler
@@ -160,8 +261,8 @@ class MainActivity : FlutterActivity() {
                             return@setMethodCallHandler
                         }
                         try {
-                            val path = saveToDownloads(filename, bytes)
-                            result.success(path)
+                            val (path, uri) = saveToDownloads(filename, bytes)
+                            result.success(mapOf("path" to path, "uri" to uri))
                         } catch (e: Exception) {
                             result.error("SAVE_FAILED", e.message, null)
                         }
@@ -377,7 +478,50 @@ class MainActivity : FlutterActivity() {
         return cleaned.ifEmpty { "shared-file" }
     }
 
-    private fun saveToDownloads(filename: String, bytes: ByteArray): String {
+    // The size of a file by this name in Downloads, if there is one: since Android 10, only the
+    // ones this app saved can be seen.
+    // A copy of this file in Downloads: by its name, or the "name (n).ext" Android gives a second
+    // copy, and its size. Its URI opens it (none before Android 10). Since Android 10 only the
+    // ones this app saved can be seen.
+    private fun findInDownloads(filename: String, size: Long): Map<String, Any?>? {
+        val dot = filename.lastIndexOf('.')
+        val stem = if (dot > 0) filename.substring(0, dot) else filename
+        val ext = if (dot > 0) filename.substring(dot) else ""
+        fun isCopy(name: String) = name == filename ||
+            (name.startsWith("$stem (") && name.endsWith(")$ext") &&
+                name.substring(stem.length + 2, name.length - ext.length - 1).all { it.isDigit() })
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME, MediaStore.Downloads.SIZE),
+                "${MediaStore.Downloads.SIZE} = ? AND ${MediaStore.Downloads.IS_PENDING} = 0",
+                arrayOf(size.toString()),
+                "${MediaStore.Downloads.DATE_ADDED} DESC"
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (!isCopy(cursor.getString(1) ?: continue)) continue
+                    val uri = android.content.ContentUris.withAppendedId(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, cursor.getLong(0)
+                    )
+                    return mapOf("size" to cursor.getLong(2), "uri" to uri.toString())
+                }
+            }
+            return null
+        }
+        @Suppress("DEPRECATION")
+        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val match = dir.listFiles()?.firstOrNull { isCopy(it.name) && it.length() == size } ?: return null
+        return mapOf("size" to match.length(), "uri" to null)
+    }
+
+    // A file's type, for the app that opens it: what Android knows of it, else its extension.
+    private fun mimeTypeOf(uri: android.net.Uri, name: String): String =
+        contentResolver.getType(uri)
+            ?: android.webkit.MimeTypeMap.getSingleton()
+                .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+            ?: "*/*"
+
+    private fun saveToDownloads(filename: String, bytes: ByteArray): Pair<String, String?> {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val mime = getMimeType(filename)
             val values = ContentValues().apply {
@@ -392,7 +536,10 @@ class MainActivity : FlutterActivity() {
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             contentResolver.update(uri, values, null, null)
-            "Downloads/$filename"
+            // Android names a second copy "name (1).ext": the name it actually got.
+            val saved = contentResolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: filename
+            Pair("Downloads/$saved", uri.toString())
         } else {
             @Suppress("DEPRECATION")
             val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
@@ -406,7 +553,8 @@ class MainActivity : FlutterActivity() {
                 while (target.exists()) { target = File(dir, "$stem ($n)$ext"); n++ }
             }
             target.writeBytes(bytes)
-            target.absolutePath
+            // Before Android 10 there's no content URI to open it by: its notice opens Downloads.
+            Pair(target.absolutePath, null)
         }
     }
 
@@ -439,16 +587,18 @@ class MainActivity : FlutterActivity() {
 
     private fun ensureNotificationChannel() = AppNotification.ensureChannel(this)
 
-    private fun showNotification(text: String) {
+    private fun showNotification(content: AppNotification.Content) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), notifId)
         }
-        AppNotification.show(this, text)
+        AppNotification.show(this, content)
     }
 
     private fun hideNotification() = AppNotification.hide(this)
+
+    private var pendingOpenTarget: Map<String, String>? = null
 
     companion object {
         const val ENGINE_ID = "deskconn_main"
@@ -460,6 +610,10 @@ class MainActivity : FlutterActivity() {
         // second one would take the engine and leave this one black), so later
         // shares arrive in onNewIntent.
         private var dartAskedForShares = false
+
+        // Whether Dart has asked for a tapped notification's target, so it hears of later taps:
+        // kept with the cached engine, like dartAskedForShares.
+        private var dartAskedForOpenTarget = false
         private const val SHARE_PENDING = "share_pending"
     }
 }

@@ -1,3 +1,4 @@
+import 'package:deskconn_mobile_app/core/background/open_target.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' as ui;
@@ -59,9 +60,13 @@ class DesktopPageHandle {
   final ValueNotifier<bool> appOpen = ValueNotifier(false);
   final ValueNotifier<DesktopConnectionStatus> status = ValueNotifier(DesktopConnectionStatus.checking);
 
+  /// An app to open once the desktop is connected, such as the one a tapped notification is about.
+  final ValueNotifier<DesktopAppKind?> openApp = ValueNotifier(null);
+
   void dispose() {
     appOpen.dispose();
     status.dispose();
+    openApp.dispose();
   }
 }
 
@@ -104,11 +109,39 @@ class _MachinePagerState extends State<MachinePager> {
       handle.status.addListener(_refresh);
       handle.openSettings = () => setState(() => _showSettings = true);
     }
+    _claimOpenTarget(starting: true);
     _controller = PageController(initialPage: _page);
+    OpenTargets.instance.pending.addListener(_claimOpenTarget);
+  }
+
+  /// Takes a tapped notification's target if it is one of these desktops, shows its page, and has
+  /// it open the app.
+  void _claimOpenTarget({bool starting = false}) {
+    final target = OpenTargets.instance.pending.value;
+    if (target == null) return;
+    final index = _desktops.indexWhere((d) => d['realm']?.toString() == target.realm);
+    if (index < 0) return;
+    OpenTargets.instance.pending.value = null;
+    // Screens open on top of the desktop, such as a terminal, close for it.
+    if (!starting) {
+      final route = ModalRoute.of(context);
+      if (route != null && !route.isCurrent) Navigator.of(context).popUntil((r) => r == route);
+    }
+    if (index != _page) {
+      if (starting) {
+        _page = index;
+      } else {
+        _controller.jumpToPage(index);
+      }
+    }
+    if (!starting && _showSettings) setState(() => _showSettings = false);
+    final app = target.app;
+    if (app != null) _handles[index].openApp.value = app;
   }
 
   @override
   void dispose() {
+    OpenTargets.instance.pending.removeListener(_claimOpenTarget);
     _indicatorTimer?.cancel();
     for (final handle in _handles) {
       handle.dispose();
@@ -302,6 +335,7 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
   @override
   void initState() {
     super.initState();
+    widget.handle?.openApp.addListener(_onOpenAppRequested);
     unawaited(_probeDesktopConnection());
     unawaited(_loadCachedWallpaper());
     final realm = _realm;
@@ -413,8 +447,33 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
     unawaited(_probeDesktopConnection());
   }
 
+  void _onOpenAppRequested() {
+    if (mounted) setState(() {});
+  }
+
+  /// Opens the app [DesktopPageHandle.openApp] asks for once the desktop is connected.
+  void _openRequestedApp() {
+    final request = widget.handle?.openApp;
+    final app = request?.value;
+    if (request == null || app == null || !mounted || !_appsEnabled) return;
+    request.value = null;
+    switch (app) {
+      case DesktopAppKind.terminal:
+        unawaited(_openTerminal(context));
+      case DesktopAppKind.fileExplorer:
+        unawaited(_openFileExplorer(context));
+      case DesktopAppKind.portForward:
+        unawaited(_openPortForward(context));
+      case DesktopAppKind.network:
+        unawaited(_openNetwork(context));
+      default:
+        break;
+    }
+  }
+
   @override
   void dispose() {
+    widget.handle?.openApp.removeListener(_onOpenAppRequested);
     WidgetsBinding.instance.removeObserver(this);
     _networkSubscription?.cancel();
     ConnectivityService().removeListener(_handleConnectivityChanged);
@@ -870,6 +929,13 @@ class _DesktopDetailsScreenState extends State<DesktopDetailsScreen>
   Widget build(BuildContext context) {
     super.build(context);
     final terminalEnabled = _appsEnabled;
+    // Each build may be the desktop getting connected: then an app asked for opens.
+    if (terminalEnabled && widget.handle?.openApp.value != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _openRequestedApp());
+    } else if (_connectionStatus == DesktopConnectionStatus.offline && widget.handle?.openApp.value != null) {
+      // The desktop can't be reached: the app asked for isn't opened later, out of the blue.
+      WidgetsBinding.instance.addPostFrameCallback((_) => widget.handle?.openApp.value = null);
+    }
 
     final wallpaper = _wallpaperBytes;
     final handle = widget.handle;

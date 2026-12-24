@@ -1,3 +1,5 @@
+import 'package:deskconn_mobile_app/core/background/open_target.dart';
+import 'package:deskconn_mobile_app/core/window_manager/desktop_window.dart';
 import 'package:deskconn_mobile_app/providers/session_provider.dart';
 import 'package:deskconn_mobile_app/providers/theme_provider.dart';
 import 'package:deskconn_mobile_app/screens/desktop_details_screen.dart';
@@ -57,6 +59,41 @@ double _indicatorOpacity(WidgetTester tester) =>
     tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity).first).opacity;
 
 void main() {
+  group('a tapped notification', () {
+    tearDown(() => OpenTargets.instance.pending.value = null);
+
+    testWidgets('shows its desktop and has it open the app', (tester) async {
+      OpenTargets.instance.pending.value = const OpenTarget(realm: 'r3', app: DesktopAppKind.terminal);
+      final harness = _Harness();
+      await harness.pump(tester);
+
+      expect(_visible('Three'), findsOneWidget);
+      expect(harness.handles['r3']!.openApp.value, DesktopAppKind.terminal);
+      expect(OpenTargets.instance.pending.value, isNull, reason: 'the pager took it');
+    });
+
+    testWidgets('on a pager already open, moves to its desktop', (tester) async {
+      final harness = _Harness();
+      await harness.pump(tester);
+
+      OpenTargets.instance.pending.value = const OpenTarget(realm: 'r2', app: DesktopAppKind.fileExplorer);
+      await tester.pumpAndSettle();
+
+      expect(_visible('Two'), findsOneWidget);
+      expect(harness.handles['r2']!.openApp.value, DesktopAppKind.fileExplorer);
+    });
+
+    testWidgets('for another desktop is left for the app to open', (tester) async {
+      await _Harness().pump(tester);
+
+      OpenTargets.instance.pending.value = const OpenTarget(realm: 'elsewhere');
+      await tester.pumpAndSettle();
+
+      expect(OpenTargets.instance.pending.value, isNotNull);
+      expect(_visible('One'), findsOneWidget);
+    });
+  });
+
   testWidgets('swiping left opens the next machine', (tester) async {
     await _Harness().pump(tester);
 

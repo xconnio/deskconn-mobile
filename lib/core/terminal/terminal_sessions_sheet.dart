@@ -188,6 +188,11 @@ class _TerminalSessionsSheetState extends State<TerminalSessionsSheet> {
                     Expanded(
                       child: FilledButton.icon(
                         onPressed: widget.onResumeAll,
+                        // The terminal's own colours: the app theme's are for its light pages.
+                        style: FilledButton.styleFrom(
+                          backgroundColor: DeskconnTerminal.accent,
+                          foregroundColor: DeskconnTerminal.foreground,
+                        ),
                         icon: const Icon(Icons.restore_rounded, size: 18),
                         label: const Text('Resume all'),
                       ),
@@ -197,6 +202,10 @@ class _TerminalSessionsSheetState extends State<TerminalSessionsSheet> {
                     Expanded(
                       child: OutlinedButton.icon(
                         onPressed: widget.onNew,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: DeskconnTerminal.text,
+                          side: const BorderSide(color: DeskconnTerminal.border),
+                        ),
                         icon: const Icon(Icons.add_rounded, size: 18),
                         label: const Text('New session'),
                       ),

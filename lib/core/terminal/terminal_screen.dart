@@ -634,8 +634,9 @@ class _TabSwitcherSheet extends StatelessWidget {
     final card = GestureDetector(
       onTap: () => onSelect(tab.id),
       child: Container(
-        decoration: BoxDecoration(
-          color: DeskconnTerminal.surface,
+        decoration: BoxDecoration(color: DeskconnTerminal.surface, borderRadius: BorderRadius.circular(12)),
+        // The outline is drawn over the content, which would otherwise cover it at the bottom.
+        foregroundDecoration: BoxDecoration(
           borderRadius: BorderRadius.circular(12),
           border: Border.all(color: active ? kTerminalAccent : DeskconnTerminal.border, width: active ? 1.5 : 1),
         ),
@@ -752,6 +753,8 @@ class _TerminalPaneState extends State<TerminalPane> with WidgetsBindingObserver
   double _fontSizeOnScaleStart = 14;
   bool _isLoading = false;
   Object? _startError;
+  late final VoidCallback _onStarted;
+  late final void Function(Object error) _onError;
   _SelectionGeometry? _selectionGeometry;
   bool _draggingHandle = false;
   Offset _handleGrabOffset = Offset.zero;
@@ -772,13 +775,8 @@ class _TerminalPaneState extends State<TerminalPane> with WidgetsBindingObserver
     _xtermController.addListener(_syncSelection);
 
     _isLoading = !widget.controller.isReady;
-    if (widget.controller.isReady) {
-      widget.controller.clearScreen();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) widget.controller.requestRedraw();
-      });
-    }
-    widget.controller.onStarted = () {
+    // A tab still attached keeps its screen and scrollback in its terminal: shown as they are.
+    _onStarted = () {
       if (!mounted) return;
       setState(() => _isLoading = false);
       _focusWhenShown();
@@ -787,10 +785,13 @@ class _TerminalPaneState extends State<TerminalPane> with WidgetsBindingObserver
         if (mounted) widget.controller.requestRedraw();
       });
     };
-    widget.controller.onExit = _close;
-    widget.controller.onError = (e) {
+    _onError = (e) {
       if (mounted) setState(() => _startError = e);
     };
+    widget.controller
+      ..onStarted = _onStarted
+      ..onExit = _close
+      ..onError = _onError;
 
     _log('attached realm=${widget.controller.config.realm} isReady=${widget.controller.isReady}');
   }
@@ -799,12 +800,15 @@ class _TerminalPaneState extends State<TerminalPane> with WidgetsBindingObserver
   void dispose() {
     _log('dispose — detaching callbacks');
     WidgetsBinding.instance.removeObserver(this);
-    widget.controller.onStarted = null;
-    widget.controller.onExit = null;
-    widget.controller.onError = null;
-    // Leaving the screen leaves a persistent session running, to come back to: only closing its
-    // tab ends it (see TerminalGroup.closeTab).
-    widget.controller.dispose(endSession: false);
+    // Another screen showing the tab since keeps the callbacks it set.
+    final controller = widget.controller;
+    if (controller.onStarted == _onStarted) controller.onStarted = null;
+    // Method tear-offs are equal, not identical.
+    if (controller.onExit == _close) controller.onExit = null;
+    if (controller.onError == _onError) controller.onError = null;
+    // Leaving the screen keeps the tab, still attached, in its desktop's TerminalGroup: coming back
+    // shows it as it is, and the open terminal keeps the app connected meanwhile (see
+    // TerminalGroup). Only closing the tab ends it.
     _linkRepaint.dispose();
     _xtermController.removeListener(_syncSelection);
     _xtermController.dispose();

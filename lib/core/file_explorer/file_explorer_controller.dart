@@ -1,3 +1,4 @@
+import 'package:deskconn_mobile_app/core/background/background_work.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -159,13 +160,56 @@ class FileExplorerController {
     }
   }
 
+  /// Fetches [path] without counting it as background work, for a caller that tracks the
+  /// download itself (see downloadToPhone).
+  Future<Uint8List> fetchBytes(String path, {void Function(int received, int total)? onProgress}) async {
+    final tempFile = File('${(await getTemporaryDirectory()).path}/.dl_${DateTime.now().microsecondsSinceEpoch}');
+    final raf = await tempFile.open(mode: FileMode.write);
+    try {
+      await _fs.downloadFile(
+        path,
+        raf,
+        onProgress: (received, total) {
+          if (total > 0) onProgress?.call(received, total);
+        },
+      );
+    } finally {
+      await raf.close();
+    }
+    try {
+      return await tempFile.readAsBytes();
+    } finally {
+      unawaited(tempFile.delete());
+    }
+  }
+
   Future<Uint8List> _executeDownload(String path, bool isThumbnail) async {
     final fs = _fs;
 
     final tempFile = File('${(await getTemporaryDirectory()).path}/.rd_${DateTime.now().microsecondsSinceEpoch}');
     final raf = await tempFile.open(mode: FileMode.write);
     try {
-      await fs.downloadFile(path, raf);
+      if (isThumbnail) {
+        await fs.downloadFile(path, raf);
+      } else {
+        // Opening a file keeps the desktop connected even if the user leaves the app meanwhile.
+        final work = BackgroundWorkItem(
+          id: 'download:${tempFile.path}',
+          realm: realm,
+          kind: BackgroundWorkKind.download,
+          file: path.split('/').last,
+        );
+        await BackgroundWork.instance.track(
+          work,
+          () => fs.downloadFile(
+            path,
+            raf,
+            onProgress: (received, total) {
+              if (total > 0) BackgroundWork.instance.update(work.id, done: received, total: total);
+            },
+          ),
+        );
+      }
     } finally {
       await raf.close();
     }
@@ -184,7 +228,25 @@ class FileExplorerController {
     final fileName = localFilePath.split('/').last;
     final remoteFilePath = remoteDir.isEmpty || remoteDir == '/' ? '/$fileName' : '$remoteDir/$fileName';
 
-    await fs.uploadFile(localFilePath, remoteDir, onProgress: onProgress);
+    final work = BackgroundWorkItem(
+      id: 'upload:${identityHashCode(file)}',
+      realm: realm,
+      kind: BackgroundWorkKind.upload,
+      file: fileName,
+      notifyWhenDone: true,
+    );
+    // An upload keeps the desktop connected even if the user leaves the app meanwhile.
+    await BackgroundWork.instance.track(
+      work,
+      () => fs.uploadFile(
+        localFilePath,
+        remoteDir,
+        onProgress: (sent, total) {
+          if (total > 0) BackgroundWork.instance.update(work.id, done: sent, total: total);
+          onProgress?.call(sent, total);
+        },
+      ),
+    );
     _invalidateCache(remoteFilePath);
   }
 
