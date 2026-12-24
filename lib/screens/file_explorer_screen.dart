@@ -1140,61 +1140,59 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
 
   Future<void> _downloadFile(FileEntry entry) async {
     final path = _fullPath(entry);
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => AlertDialog(
-        content: Row(
-          children: [
-            const CircularProgressIndicator(),
-            const SizedBox(width: 20),
-            Expanded(child: Text('Downloading ${entry.name}…', overflow: TextOverflow.ellipsis)),
-          ],
-        ),
-      ),
-    );
-
+    var dialogShown = false;
     try {
-      final bytes = await _downloadBytes(path, entry.name);
-      final savedPath = await saveToDevice(entry.name, bytes);
-      if (mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Saved: $savedPath'), duration: const Duration(seconds: 5)));
-      }
+      final saved = await downloadToPhone(
+        context,
+        realm: widget.config.realm,
+        name: entry.name,
+        size: entry.size,
+        fetch: (onProgress) => _downloadBytes(path, entry.name, onProgress: onProgress),
+        onDownloading: () {
+          dialogShown = true;
+          showDialog(
+            context: context,
+            barrierDismissible: false,
+            builder: (_) => AlertDialog(
+              content: Row(
+                children: [
+                  const CircularProgressIndicator(),
+                  const SizedBox(width: 20),
+                  Expanded(child: Text('Downloading ${entry.name}…', overflow: TextOverflow.ellipsis)),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+      if (!mounted) return;
+      if (dialogShown) Navigator.of(context, rootNavigator: true).pop();
+      if (saved != null) showSavedSnackBar(context, saved, entry.name);
     } catch (e) {
       if (mounted) {
-        Navigator.of(context, rootNavigator: true).pop();
+        if (dialogShown) Navigator.of(context, rootNavigator: true).pop();
         _showErrorSnackBar(_fileErrorMessage(e, 'Could not download.'));
       }
     }
   }
 
-  Future<Uint8List> _downloadBytes(String path, String name) async {
+  Future<Uint8List> _downloadBytes(
+    String path,
+    String name, {
+    void Function(int received, int total)? onProgress,
+  }) async {
     final fsService = DesktopConnectionManager().get(widget.config.realm)?.fileStreamService;
     if (fsService == null) throw Exception('Download requires a connection');
 
     final tempFile = File('${(await getTemporaryDirectory()).path}/.dl_${DateTime.now().microsecondsSinceEpoch}_$name');
     final raf = await tempFile.open(mode: FileMode.write);
-    final work = BackgroundWorkItem(
-      id: 'download:${tempFile.path}',
-      realm: widget.config.realm,
-      kind: BackgroundWorkKind.download,
-      label: 'Downloading $name',
-    );
     try {
-      // A download keeps the desktop connected even if the user leaves the app meanwhile.
-      await BackgroundWork.instance.track(
-        work,
-        () => fsService.downloadFile(
-          path,
-          raf,
-          onProgress: (received, total) {
-            if (total > 0) BackgroundWork.instance.update(work.id, progress: received / total);
-          },
-        ),
+      await fsService.downloadFile(
+        path,
+        raf,
+        onProgress: (received, total) {
+          if (total > 0) onProgress?.call(received, total);
+        },
       );
     } finally {
       await raf.close();
@@ -1267,7 +1265,8 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
         id: 'upload:$localPath:${DateTime.now().microsecondsSinceEpoch}',
         realm: widget.config.realm,
         kind: BackgroundWorkKind.upload,
-        label: 'Uploading ${localPath.split('/').last}',
+        file: localPath.split('/').last,
+        notifyWhenDone: true,
       );
       // An upload keeps the desktop connected even if the user leaves the app meanwhile.
       await BackgroundWork.instance.track(
@@ -1278,7 +1277,7 @@ class _FileExplorerScreenState extends State<FileExplorerScreen> {
           onProgress: (sent, total) {
             if (total <= 0) return;
             final fraction = (sent / total).clamp(0.0, 1.0);
-            BackgroundWork.instance.update(work.id, progress: fraction);
+            BackgroundWork.instance.update(work.id, done: sent, total: total);
             progressNotifier.value = fraction;
             final pct = (fraction * 100).toStringAsFixed(0);
             statusNotifier.value = '${formatSize(sent)} / ${formatSize(total)}  ($pct%)';
@@ -1445,12 +1444,138 @@ class _LoadMoreIndicator extends StatelessWidget {
   }
 }
 
-Future<String> saveToDevice(String filename, Uint8List bytes) async {
+enum _ExistingDownloadChoice { open, downloadAgain }
+
+/// A file in the phone's Downloads: its size, and the URI to open it by (none before Android 10).
+typedef DeviceDownload = ({int size, String? uri});
+
+/// A copy of [filename] of [size] bytes in the phone's Downloads, if this app saved one there: by
+/// its name, or the "name (n).ext" a second copy gets.
+Future<DeviceDownload?> findInDeviceDownloads(String filename, int size) async {
   try {
-    final path = await const MethodChannel(
+    final found = await const MethodChannel(
       'deskconn/file',
-    ).invokeMethod<String>('saveToDownloads', {'filename': filename, 'bytes': bytes});
-    return path ?? 'Downloads/$filename';
+    ).invokeMapMethod<String, Object?>('findInDownloads', {'filename': filename, 'size': size});
+    final foundSize = found?['size'];
+    if (foundSize is! int) return null;
+    return (size: foundSize, uri: found?['uri'] as String?);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Opens a downloaded file in the app the phone has for it, and returns whether it could.
+Future<bool> openDeviceFile(String uri, String name) async {
+  try {
+    return await const MethodChannel('deskconn/file').invokeMethod<bool>('openFile', {'uri': uri, 'name': name}) ??
+        false;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Where [downloadToPhone] saved a file.
+typedef SavedDownload = ({String path, String? uri});
+
+/// Downloads a desktop file to the phone's Downloads. If the same file (by name and size) is
+/// already there, asks first, and returns null if the user opened that one or cancelled. The
+/// download keeps the desktop connected while it runs and, if the user leaves the app, leaves a
+/// notice once saved. [onDownloading] is called once it starts, for the caller to show progress.
+Future<SavedDownload?> downloadToPhone(
+  BuildContext context, {
+  required String realm,
+  required String name,
+  required int size,
+  required Future<Uint8List> Function(void Function(int received, int total) onProgress) fetch,
+  VoidCallback? onDownloading,
+}) async {
+  final existing = await findInDeviceDownloads(name, size);
+  if (!context.mounted) return null;
+  if (existing != null) {
+    final uri = existing.uri;
+    final choice = await showDialog<_ExistingDownloadChoice>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Already downloaded'),
+        content: Text('$name is already in Downloads.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, _ExistingDownloadChoice.downloadAgain),
+            child: const Text('Download again'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, _ExistingDownloadChoice.open),
+            child: Text(uri != null ? 'Open file' : 'Open Downloads'),
+          ),
+        ],
+      ),
+    );
+    if (!context.mounted || choice == null) return null;
+    if (choice == _ExistingDownloadChoice.open) {
+      final opened = uri != null ? await openDeviceFile(uri, name) : await openDeviceDownloads();
+      if (!opened && context.mounted) {
+        ScaffoldMessenger.maybeOf(
+          context,
+        )?.showSnackBar(const SnackBar(content: Text('No app on this phone can open this file.')));
+      }
+      return null;
+    }
+  }
+
+  onDownloading?.call();
+  final work = BackgroundWorkItem(
+    id: 'download:$realm:$name:${DateTime.now().microsecondsSinceEpoch}',
+    realm: realm,
+    kind: BackgroundWorkKind.download,
+    file: name,
+    notifyWhenDone: true,
+  );
+  return BackgroundWork.instance.track(work, () async {
+    final bytes = await fetch(
+      (received, total) => BackgroundWork.instance.update(work.id, done: received, total: total),
+    );
+    final saved = await saveToDeviceDownloads(name, bytes);
+    if (saved.inDownloads) BackgroundWork.instance.markSavedToDownloads(work.id, uri: saved.uri);
+    return (path: saved.path, uri: saved.uri);
+  });
+}
+
+/// Says where a download was saved, with a button to open it when the phone can.
+void showSavedSnackBar(BuildContext context, SavedDownload saved, String name) {
+  final uri = saved.uri;
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: Text('Saved: ${saved.path}'),
+      duration: const Duration(seconds: 5),
+      action: uri == null ? null : SnackBarAction(label: 'Open', onPressed: () => unawaited(openDeviceFile(uri, name))),
+    ),
+  );
+}
+
+/// Opens the phone's Downloads, and returns whether it could.
+Future<bool> openDeviceDownloads() async {
+  try {
+    return await const MethodChannel('deskconn/file').invokeMethod<bool>('openDownloads') ?? false;
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<String> saveToDevice(String filename, Uint8List bytes) async =>
+    (await saveToDeviceDownloads(filename, bytes)).path;
+
+/// Saves to the phone's Downloads, or else the app's own folder: [inDownloads] tells which, and
+/// [uri] opens it (from Android 10).
+Future<({String path, bool inDownloads, String? uri})> saveToDeviceDownloads(String filename, Uint8List bytes) async {
+  try {
+    final saved = await const MethodChannel(
+      'deskconn/file',
+    ).invokeMethod<Object?>('saveToDownloads', {'filename': filename, 'bytes': bytes});
+    if (saved is Map) {
+      return (path: saved['path'] as String? ?? 'Downloads/$filename', inDownloads: true, uri: saved['uri'] as String?);
+    }
+    return (path: saved as String? ?? 'Downloads/$filename', inDownloads: true, uri: null);
   } catch (_) {
     Directory? base;
     try {
@@ -1472,7 +1597,7 @@ Future<String> saveToDevice(String filename, Uint8List bytes) async {
       }
     }
     await target.writeAsBytes(bytes);
-    return target.path;
+    return (path: target.path, inDownloads: false, uri: null);
   }
 }
 
@@ -1780,16 +1905,18 @@ class _FilePreviewScreenState extends State<FilePreviewScreen> {
 
   Future<void> _download() async {
     if (_isSaving) return;
+    // Set before the lookup and any question, so a second tap meanwhile does nothing.
     setState(() => _isSaving = true);
     final entry = _currentEntry;
     try {
-      final bytes = await widget.controller.read(_pathFor(entry));
-      final savedPath = await saveToDevice(entry.name, bytes);
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Saved: $savedPath'), duration: const Duration(seconds: 5)));
-      }
+      final saved = await downloadToPhone(
+        context,
+        realm: widget.controller.realm,
+        name: entry.name,
+        size: entry.size,
+        fetch: (onProgress) => widget.controller.fetchBytes(_pathFor(entry), onProgress: onProgress),
+      );
+      if (mounted && saved != null) showSavedSnackBar(context, saved, entry.name);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

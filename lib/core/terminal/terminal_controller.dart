@@ -3,7 +3,6 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:xterm/core.dart';
-import 'package:deskconn_mobile_app/core/background/background_work.dart';
 import 'package:deskconn_mobile_app/core/wamp/desktop_connection_manager.dart';
 import 'package:deskconn_mobile_app/core/network/connectivity_service.dart';
 
@@ -39,7 +38,22 @@ class TerminalController {
   void Function()? onReconnected;
   bool ctrl = false;
   bool alt = false;
-  bool _running = false;
+  bool _runningValue = false;
+
+  bool get _running => _runningValue;
+  set _running(bool value) {
+    if (_runningValue == value) return;
+    _runningValue = value;
+    activity.value = value;
+  }
+
+  /// Whether the tab runs, for those that follow it while no screen shows it (see TerminalGroup).
+  final ValueNotifier<bool> activity = ValueNotifier(false);
+
+  final List<VoidCallback> _exitListeners = [];
+
+  /// Called once the tab is done, as [onExit] is, whether or not a screen shows it.
+  void addExitListener(VoidCallback listener) => _exitListeners.add(listener);
   bool _disposed = false;
   bool _reconnecting = false;
   bool _exitFired = false;
@@ -95,6 +109,10 @@ class TerminalController {
     final callback = onExit;
     onExit = null;
     callback?.call();
+    for (final listener in List.of(_exitListeners)) {
+      listener();
+    }
+    _exitListeners.clear();
   }
 
   Future<void> start() async {
@@ -307,7 +325,6 @@ class TerminalController {
       () {
         _running = false;
         _shellHandle = null;
-        BackgroundWork.instance.remove(_workId);
         _resizeTimer?.cancel();
         if (_disposed) return;
         if (connection.session.isConnected()) {
@@ -324,32 +341,10 @@ class TerminalController {
       return;
     }
     _shellHandle = handle;
-    // This shell ends with its connection, which the app therefore keeps in the background.
-    BackgroundWork.instance.add(
-      BackgroundWorkItem(
-        id: _workId,
-        realm: config.realm,
-        kind: BackgroundWorkKind.terminal,
-        label: 'Terminal on ${config.desktopName}',
-      ),
-    );
     _listenForInput();
     handle.resize(terminal.viewWidth, terminal.viewHeight);
     onStarted?.call();
   }
-
-  /// Whether opening this tab's session was refused as it is open on another device.
-  bool needsTakeover(Object? error) =>
-      error is TerminalRefused && error.code == TerminalRefusal.attached && _sessionId != null;
-
-  /// Opens this tab's session after all, taking it over from the device that has it.
-  Future<void> takeOver() async {
-    if (_disposed || _sessionId == null) return;
-    _takeover = true;
-    await _connectAndRun();
-  }
-
-  late final String _workId = 'terminal:${identityHashCode(this)}';
 
   bool _suspended = false;
 
@@ -368,6 +363,17 @@ class TerminalController {
     _attachment = null;
     _resizeTimer?.cancel();
     await attachment.detach();
+  }
+
+  /// Whether opening this tab's session was refused as it is open on another device.
+  bool needsTakeover(Object? error) =>
+      error is TerminalRefused && error.code == TerminalRefusal.attached && _sessionId != null;
+
+  /// Opens this tab's session after all, taking it over from the device that has it.
+  Future<void> takeOver() async {
+    if (_disposed || _sessionId == null) return;
+    _takeover = true;
+    await _connectAndRun();
   }
 
   /// Attaches again to the session [suspend] let go of, with the output missed meanwhile.
@@ -494,7 +500,6 @@ class TerminalController {
     _resizeTimer?.cancel();
     final handle = _shellHandle;
     _shellHandle = null;
-    BackgroundWork.instance.remove(_workId);
     final attachment = _attachment;
     _attachment = null;
     final id = _sessionId;

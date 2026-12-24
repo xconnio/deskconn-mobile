@@ -1,3 +1,4 @@
+import 'package:deskconn_mobile_app/core/background/background_work.dart';
 import 'package:deskconn_mobile_app/core/terminal/terminal_background_service.dart';
 import 'package:deskconn_mobile_app/core/terminal/terminal_controller.dart';
 import 'package:deskconn_mobile_app/core/terminal/terminal_registry.dart';
@@ -128,5 +129,51 @@ void main() {
     expect(group.activeId, target.id);
     expect(focusedContext()?.findAncestorWidgetOfExactType<Visibility>()?.key, ValueKey(target.id));
     expect(keyboardOpenIn(tester, target.id), isTrue);
+  });
+
+  test('open terminals keep their desktop connected and show in the notification', () {
+    const realm = 'tabs-work-realm';
+    final config = DesktopSessionLaunchConfig(
+      sessionKey: 'tabs-work',
+      desktopName: 'Office',
+      realm: realm,
+      authId: 'user',
+      privateKey: 'key',
+      webRtcEnabled: false,
+    );
+    final group = TerminalGroup(realm);
+
+    group.addTab(_FakeTerminalController(config));
+    expect(BackgroundWork.instance.keeps(realm), isTrue);
+    expect(BackgroundWork.instance.items.value.last.count, 1);
+
+    group.addTab(_FakeTerminalController(config));
+    expect(BackgroundWork.instance.items.value.last.count, 2);
+
+    for (final tab in group.tabs) {
+      group.closeTab(tab.id);
+    }
+    expect(BackgroundWork.instance.keeps(realm), isFalse);
+  });
+
+  test('closing all tabs closes each once, as each exits on closing', () async {
+    const realm = 'tabs-close-all-realm';
+    final config = DesktopSessionLaunchConfig(
+      sessionKey: 'tabs-close-all',
+      desktopName: 'Office',
+      realm: realm,
+      authId: 'user',
+      privateKey: 'key',
+      webRtcEnabled: false,
+    );
+    final group = TerminalGroup(realm);
+    for (var i = 0; i < 3; i++) {
+      group.addTab(TerminalController(config: config));
+    }
+
+    await group.closeAll();
+
+    expect(group.tabs, isEmpty);
+    expect(BackgroundWork.instance.keeps(realm), isFalse);
   });
 }

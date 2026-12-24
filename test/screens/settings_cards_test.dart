@@ -24,11 +24,10 @@ void main() {
 
     final cards = find.byType(AppCard);
     expect(cards, findsNWidgets(2));
-    // Tests run as Android, which has the setting to stay connected in the background.
-    for (final title in ['Account', 'Theme', 'Stay connected in the background']) {
+    for (final title in ['Account', 'Theme']) {
       expect(find.descendant(of: cards.first, matching: find.text(title)), findsOneWidget);
     }
     expect(find.descendant(of: cards.last, matching: find.text('Logout')), findsOneWidget);
-    expect(find.descendant(of: cards.first, matching: find.byType(AppCardDivider)), findsNWidgets(2));
+    expect(find.descendant(of: cards.first, matching: find.byType(AppCardDivider)), findsOneWidget);
   });
 }

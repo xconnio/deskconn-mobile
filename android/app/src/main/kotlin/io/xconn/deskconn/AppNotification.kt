@@ -94,6 +94,63 @@ object AppNotification {
     }
 
     /** Shows the notification again if a session is still open. */
+    /** A notice that a transfer ended, which stays until dismissed or tapped. */
+    /** Opens a downloaded file in the app the phone has for it. */
+    fun openFileIntent(uri: android.net.Uri, mime: String): Intent =
+        Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mime)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION
+        }
+
+    fun showFinished(
+        context: Context,
+        id: Int,
+        content: Content,
+        opensDownloads: Boolean = false,
+        openFileUri: String? = null,
+        openFileMime: String = "*/*",
+    ) {
+        ensureChannel(context)
+        // A saved download opens the phone's Downloads, where it is.
+        val openIntent = if (opensDownloads) {
+            Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+        } else Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (content.targetRealm != null) {
+                action = ACTION_OPEN_TARGET
+                putExtra("realm", content.targetRealm)
+                content.targetApp?.let { putExtra("app", it) }
+            }
+        }
+        val openPi = PendingIntent.getActivity(
+            context, FINISHED_ID_BASE + id, openIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_bg_service_small)
+            .setContentTitle(content.title)
+            .setContentText(content.text)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setAutoCancel(true)
+            .setSilent(true)
+            .setContentIntent(openPi)
+        // A saved download's own button opens the file itself.
+        if (openFileUri != null) {
+            val filePi = PendingIntent.getActivity(
+                context, FINISHED_ID_BASE + 1000 + id,
+                openFileIntent(android.net.Uri.parse(openFileUri), openFileMime),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(0, "Open file", filePi)
+        }
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .notify(FINISHED_ID_BASE + (id % 1000), builder.build())
+    }
+
+    private const val FINISHED_ID_BASE = 2000
+
     fun reshow(context: Context) {
         activeContent?.let { show(context, it) }
     }

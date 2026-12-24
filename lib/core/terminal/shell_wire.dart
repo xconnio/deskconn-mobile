@@ -105,6 +105,10 @@ class ShellWire {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    // What was queued last, such as a detach, goes out before the stream closes.
+    try {
+      await _pendingWrite.timeout(const Duration(seconds: 2));
+    } catch (_) {}
     try {
       await _stream.close();
     } catch (_) {}

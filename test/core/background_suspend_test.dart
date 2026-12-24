@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 BackgroundWorkItem _item(String id, String realm) =>
-    BackgroundWorkItem(id: id, realm: realm, kind: BackgroundWorkKind.upload, label: 'Uploading $id');
+    BackgroundWorkItem(id: id, realm: realm, kind: BackgroundWorkKind.upload, file: '$id.txt');
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -21,11 +21,24 @@ void main() {
       expect(work.keeps('realm.a'), isTrue);
       expect(work.keeps('realm.b'), isFalse);
 
-      work.update('a', progress: 0.5);
+      work.update('a', done: 50, total: 100);
       expect(work.items.value.single.progress, 0.5);
 
       work.remove('a');
       expect(work.keeps('realm.a'), isFalse);
+    });
+
+    test('tracked work says when it ends, and how, with its last progress', () async {
+      final ended = <({BackgroundWorkItem item, bool succeeded})>[];
+      final subscription = work.finished.listen(ended.add);
+      addTearDown(subscription.cancel);
+
+      await work.track(_item('c', 'realm.c'), () async => work.update('c', done: 5, total: 10));
+      await expectLater(work.track(_item('d', 'realm.d'), () async => throw StateError('lost')), throwsStateError);
+      await Future<void>.delayed(Duration.zero);
+
+      expect([for (final e in ended) (e.item.id, e.succeeded)], [('c', true), ('d', false)]);
+      expect(ended.first.item.progress, 0.5);
     });
 
     test('a tracked task is removed once it ends, even when it fails', () async {
@@ -55,7 +68,6 @@ void main() {
     tearDown(() async {
       AppForeground.instance.isForeground.value = true;
       BackgroundWork.instance.items.value = const [];
-      BackgroundSuspender.instance.keepConnected.value = false;
       await manager.release(idle);
       await manager.release(busy);
     });
@@ -75,14 +87,6 @@ void main() {
       await manager.disconnectAll();
       expect(manager.suspendedRealms, isEmpty);
       expect(manager.activeRealms.value, isNot(contains(busy)));
-    });
-
-    test('nothing disconnects with the setting to stay connected', () async {
-      BackgroundSuspender.instance.keepConnected.value = true;
-      await BackgroundSuspender.instance.suspendIdle();
-
-      expect(manager.activeRealms.value, containsAll([idle, busy]));
-      expect(manager.suspendedRealms, isEmpty);
     });
   });
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 /// What a piece of [BackgroundWork] is.
@@ -12,26 +14,67 @@ class BackgroundWorkItem {
     required this.id,
     required this.realm,
     required this.kind,
-    required this.label,
-    this.progress,
+    this.count = 1,
+    this.file = '',
+    this.localPort,
+    this.remotePort,
+    this.done,
+    this.total,
+    this.notifyWhenDone = false,
+    this.savedToDownloads = false,
+    this.savedUri,
   });
 
   final String id;
   final String realm;
   final BackgroundWorkKind kind;
 
-  /// What the notification says, e.g. "Uploading notes.txt".
-  final String label;
+  /// How many: terminal sessions, or ports forwarded.
+  final int count;
+
+  /// The file a transfer moves, by name.
+  final String file;
+
+  /// The ports of a single forward.
+  final int? localPort;
+  final int? remotePort;
+
+  /// The bytes a transfer has moved, of [total].
+  final int? done;
+  final int? total;
+
+  /// The user started it and waits for it, so its end leaves a notice if the app is in the
+  /// background: an upload, or a download to the phone, unlike a file fetched to be shown.
+  final bool notifyWhenDone;
+
+  /// A download now in the phone's Downloads, which its notice opens.
+  final bool savedToDownloads;
+
+  /// The URI its notice opens the saved file with: none before Android 10, where it opens
+  /// Downloads only.
+  final String? savedUri;
 
   /// 0 to 1 for a transfer whose size is known.
-  final double? progress;
+  double? get progress {
+    final done = this.done;
+    final total = this.total;
+    if (done == null || total == null || total <= 0) return null;
+    return (done / total).clamp(0, 1).toDouble();
+  }
 
-  BackgroundWorkItem copyWith({String? label, double? progress}) => BackgroundWorkItem(
+  BackgroundWorkItem copyWith({int? done, int? total, bool? savedToDownloads, String? savedUri}) => BackgroundWorkItem(
     id: id,
     realm: realm,
     kind: kind,
-    label: label ?? this.label,
-    progress: progress ?? this.progress,
+    count: count,
+    file: file,
+    localPort: localPort,
+    remotePort: remotePort,
+    done: done ?? this.done,
+    total: total ?? this.total,
+    notifyWhenDone: notifyWhenDone,
+    savedToDownloads: savedToDownloads ?? this.savedToDownloads,
+    savedUri: savedUri ?? this.savedUri,
   );
 }
 
@@ -53,11 +96,21 @@ class BackgroundWork {
     ];
   }
 
-  void update(String id, {String? label, double? progress}) {
+  /// Records how far a transfer has got.
+  void update(String id, {required int done, required int total}) {
     final index = items.value.indexWhere((item) => item.id == id);
     if (index == -1) return;
     final next = [...items.value];
-    next[index] = next[index].copyWith(label: label, progress: progress);
+    next[index] = next[index].copyWith(done: done, total: total);
+    items.value = next;
+  }
+
+  /// Records that a download was saved in the phone's Downloads, with the [uri] to open it by.
+  void markSavedToDownloads(String id, {String? uri}) {
+    final index = items.value.indexWhere((item) => item.id == id);
+    if (index == -1) return;
+    final next = [...items.value];
+    next[index] = next[index].copyWith(savedToDownloads: true, savedUri: uri);
     items.value = next;
   }
 
@@ -72,10 +125,20 @@ class BackgroundWork {
   /// Runs [work] as a [BackgroundWorkItem], removed once it ends either way.
   Future<T> track<T>(BackgroundWorkItem item, Future<T> Function() work) async {
     add(item);
+    var succeeded = false;
     try {
-      return await work();
+      final result = await work();
+      succeeded = true;
+      return result;
     } finally {
+      final last = items.value.where((existing) => existing.id == item.id).firstOrNull ?? item;
       remove(item.id);
+      _finished.add((item: last, succeeded: succeeded));
     }
   }
+
+  final StreamController<({BackgroundWorkItem item, bool succeeded})> _finished = StreamController.broadcast();
+
+  /// Tracked work as it ends, and whether it succeeded.
+  Stream<({BackgroundWorkItem item, bool succeeded})> get finished => _finished.stream;
 }

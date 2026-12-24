@@ -160,6 +160,29 @@ class FileExplorerController {
     }
   }
 
+  /// Fetches [path] without counting it as background work, for a caller that tracks the
+  /// download itself (see downloadToPhone).
+  Future<Uint8List> fetchBytes(String path, {void Function(int received, int total)? onProgress}) async {
+    final tempFile = File('${(await getTemporaryDirectory()).path}/.dl_${DateTime.now().microsecondsSinceEpoch}');
+    final raf = await tempFile.open(mode: FileMode.write);
+    try {
+      await _fs.downloadFile(
+        path,
+        raf,
+        onProgress: (received, total) {
+          if (total > 0) onProgress?.call(received, total);
+        },
+      );
+    } finally {
+      await raf.close();
+    }
+    try {
+      return await tempFile.readAsBytes();
+    } finally {
+      unawaited(tempFile.delete());
+    }
+  }
+
   Future<Uint8List> _executeDownload(String path, bool isThumbnail) async {
     final fs = _fs;
 
@@ -174,7 +197,7 @@ class FileExplorerController {
           id: 'download:${tempFile.path}',
           realm: realm,
           kind: BackgroundWorkKind.download,
-          label: 'Downloading ${path.split('/').last}',
+          file: path.split('/').last,
         );
         await BackgroundWork.instance.track(
           work,
@@ -182,7 +205,7 @@ class FileExplorerController {
             path,
             raf,
             onProgress: (received, total) {
-              if (total > 0) BackgroundWork.instance.update(work.id, progress: received / total);
+              if (total > 0) BackgroundWork.instance.update(work.id, done: received, total: total);
             },
           ),
         );
@@ -209,7 +232,8 @@ class FileExplorerController {
       id: 'upload:${identityHashCode(file)}',
       realm: realm,
       kind: BackgroundWorkKind.upload,
-      label: 'Uploading $fileName',
+      file: fileName,
+      notifyWhenDone: true,
     );
     // An upload keeps the desktop connected even if the user leaves the app meanwhile.
     await BackgroundWork.instance.track(
@@ -218,7 +242,7 @@ class FileExplorerController {
         localFilePath,
         remoteDir,
         onProgress: (sent, total) {
-          if (total > 0) BackgroundWork.instance.update(work.id, progress: sent / total);
+          if (total > 0) BackgroundWork.instance.update(work.id, done: sent, total: total);
           onProgress?.call(sent, total);
         },
       ),

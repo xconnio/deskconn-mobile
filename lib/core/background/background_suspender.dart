@@ -10,19 +10,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'background_work.dart';
 
 /// Lets the phone sleep while the app is in the background: after [grace] away, each desktop
-/// with no [BackgroundWork] needing it is disconnected, its persistent terminals let go of and
-/// left running there, and the background service then stops for want of a session. Coming
-/// back reconnects them and attaches the terminals again, with what they missed.
+/// with no [BackgroundWork] needing it, such as an open terminal, a port forward or a transfer,
+/// is disconnected, and the background service then stops for want of a session. A terminal
+/// still attaching then is let go of, left running on the desktop. Coming back reconnects them
+/// and attaches the terminals again, with what they missed.
 class BackgroundSuspender {
   BackgroundSuspender._();
   static final instance = BackgroundSuspender._();
 
   static const grace = Duration(minutes: 1);
-  static const _keepConnectedKey = 'keep_connected_in_background';
-
-  /// The setting to keep every desktop connected in the background instead, which uses more
-  /// battery.
-  final ValueNotifier<bool> keepConnected = ValueNotifier(false);
 
   Timer? _timer;
   bool _started = false;
@@ -30,8 +26,10 @@ class BackgroundSuspender {
   Future<void> start() async {
     if (_started) return;
     _started = true;
+    // An earlier version's setting to stay connected regardless, gone now that whatever runs keeps
+    // its desktop connected.
     final prefs = await SharedPreferences.getInstance();
-    keepConnected.value = prefs.getBool(_keepConnectedKey) ?? false;
+    await prefs.remove('keep_connected_in_background');
     AppForeground.instance.isForeground.addListener(_onForegroundChanged);
     BackgroundWork.instance.items.addListener(_onWorkChanged);
     DesktopConnectionManager().activeRealms.addListener(_onWorkChanged);
@@ -40,12 +38,6 @@ class BackgroundSuspender {
       if (AppForeground.instance.isForeground.value) unawaited(resumeAll());
     });
     _onForegroundChanged();
-  }
-
-  Future<void> setKeepConnected(bool value) async {
-    keepConnected.value = value;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_keepConnectedKey, value);
   }
 
   bool _graceOver = false;
@@ -96,7 +88,7 @@ class BackgroundSuspender {
   Future<void> _suspendPass() async {
     final manager = DesktopConnectionManager();
     for (final realm in Set.of(manager.activeRealms.value)) {
-      if (keepConnected.value || AppForeground.instance.isForeground.value) return;
+      if (AppForeground.instance.isForeground.value) return;
       if (BackgroundWork.instance.keeps(realm)) continue;
       await TerminalRegistry().suspend(realm);
       // Back on screen, or work started, meanwhile: leave it connected, and attach its terminals
@@ -112,9 +104,9 @@ class BackgroundSuspender {
   /// Reconnects what [suspendIdle] disconnected.
   @visibleForTesting
   Future<void> resumeAll() async {
-    DesktopConnectionManager().resumeSuspended();
+    final manager = DesktopConnectionManager()..resumeSuspended();
     // Every suspended terminal, including those of a desktop that was reconnecting, so had no
-    // connection to suspend.
-    TerminalRegistry().resumeAll();
+    // connection to suspend; those still suspended, without a network, wait for it.
+    TerminalRegistry().resumeAll(waiting: manager.suspendedRealms);
   }
 }

@@ -82,11 +82,16 @@ class PortForwardController extends ChangeNotifier {
       BackgroundWork.instance.remove(id);
       return;
     }
-    final label = running.length == 1
-        ? 'Forwarding port ${running.single.localPort} to ${running.single.remotePort}'
-        : 'Forwarding ${running.length} ports';
+    final single = running.length == 1 ? running.single : null;
     BackgroundWork.instance.add(
-      BackgroundWorkItem(id: id, realm: realm, kind: BackgroundWorkKind.portForward, label: label),
+      BackgroundWorkItem(
+        id: id,
+        realm: realm,
+        kind: BackgroundWorkKind.portForward,
+        count: running.length,
+        localPort: single?.localPort,
+        remotePort: single?.remotePort,
+      ),
     );
   }
 

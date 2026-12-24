@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 
 import '../background/background_work.dart';
+import '../file_explorer/utils.dart' show formatSize;
 import '../background/open_target.dart';
 import '../wamp/desktop_connection_manager.dart';
 import 'terminal_registry.dart';
@@ -85,7 +86,8 @@ class DesktopSessionForeground {
       if (call.method == 'open') _open(call.arguments);
     });
     DesktopConnectionManager().activeRealms.addListener(_onChanged);
-    BackgroundWork.instance.items.addListener(refresh);
+    BackgroundWork.instance.items.addListener(_onWorkChanged);
+    BackgroundWork.instance.finished.listen(_onWorkFinished);
     _onChanged();
     // A tap that started the app waits on the native side until Dart asks for it.
     unawaited(() async {
@@ -93,6 +95,20 @@ class DesktopSessionForeground {
         _open(await const MethodChannel(_kAppNotificationChannel).invokeMethod<Object?>('takeOpenTarget'));
       } catch (_) {}
     }());
+  }
+
+  int _doneNotices = 0;
+
+  /// A transfer that ended leaves a notice saying so, as the notification describing it goes,
+  /// whether or not the app is on screen.
+  void _onWorkFinished(({BackgroundWorkItem item, bool succeeded}) finished) {
+    final notice = describeFinished(
+      finished.item,
+      succeeded: finished.succeeded,
+      desktopName: desktopName?.call(finished.item.realm) ?? 'your desktop',
+    );
+    if (notice == null) return;
+    unawaited(_invokeNative('finished', {...notice.toMap(), 'id': _doneNotices++}));
   }
 
   void _open(Object? arguments) {
@@ -113,6 +129,22 @@ class DesktopSessionForeground {
         if (_running) _enqueue(_show);
       });
     }
+  }
+
+  Set<String> _shownWork = const {};
+
+  /// Work starting or ending shows at once; only progress waits for [refresh]'s pace.
+  void _onWorkChanged() {
+    final ids = {for (final item in BackgroundWork.instance.items.value) item.id};
+    if (setEquals(ids, _shownWork)) {
+      refresh();
+      return;
+    }
+    _shownWork = ids;
+    if (!_running) return;
+    _refreshTimer?.cancel();
+    _refreshTimer = null;
+    _enqueue(_show);
   }
 
   static const _refreshInterval = Duration(milliseconds: 700);
@@ -202,6 +234,9 @@ class BackgroundNotificationContent {
     this.lines = const [],
     this.progress,
     required this.target,
+    this.opensDownloads = false,
+    this.openFileUri,
+    this.openFileName,
   });
 
   final String title;
@@ -216,12 +251,22 @@ class BackgroundNotificationContent {
   /// Where a tap takes the user.
   final OpenTarget target;
 
+  /// A tap opens the phone's Downloads instead, where a download was saved.
+  final bool opensDownloads;
+
+  /// A button opens the saved file itself, by this URI.
+  final String? openFileUri;
+  final String? openFileName;
+
   Map<String, Object?> toMap() => {
     'title': title,
     'text': text,
     'lines': lines,
     'progress': progress,
     'target': target.toMap(),
+    'opensDownloads': opensDownloads,
+    'openFileUri': openFileUri,
+    'openFileName': openFileName,
   };
 }
 
@@ -246,18 +291,83 @@ BackgroundNotificationContent describeBackground({
   if (work.length == 1) {
     final progress = latest.progress;
     return BackgroundNotificationContent(
-      title: latest.label,
-      text: 'On ${desktopName(latest.realm)}',
-      progress: progress == null ? null : (progress.clamp(0, 1) * 100).round(),
+      title: _workTitle(latest, desktopName(latest.realm)),
+      text: _transferProgress(latest) ?? 'Tap to open',
+      progress: progress == null ? null : (progress * 100).round(),
       target: target,
     );
   }
+  final desktops = {for (final item in work) item.realm};
+  final recentFirst = work.reversed.toList();
   return BackgroundNotificationContent(
-    title: '${work.length} tasks running',
-    text: [for (final item in work.reversed) item.label].join(' · '),
-    lines: [for (final item in work.reversed) '${item.label} · ${desktopName(item.realm)}'],
+    title: desktops.length == 1
+        ? '${work.length} tasks running on ${desktopName(desktops.single)}'
+        : '${work.length} tasks running',
+    text: [for (final item in recentFirst) _workPhrase(item)].join(' · '),
+    lines: [
+      for (final item in recentFirst)
+        desktops.length == 1 ? _sentence(_workPhrase(item)) : _workTitle(item, desktopName(item.realm)),
+    ],
     target: target,
   );
+}
+
+/// The notice left once [item] ended, for a transfer only: other work has nothing to report.
+BackgroundNotificationContent? describeFinished(
+  BackgroundWorkItem item, {
+  required bool succeeded,
+  required String desktopName,
+}) {
+  if (!item.notifyWhenDone) return null;
+  final title = switch (item.kind) {
+    BackgroundWorkKind.upload =>
+      succeeded ? 'Uploaded ${item.file} to $desktopName' : "Couldn't upload ${item.file} to $desktopName",
+    BackgroundWorkKind.download =>
+      succeeded ? 'Downloaded ${item.file} from $desktopName' : "Couldn't download ${item.file} from $desktopName",
+    _ => null,
+  };
+  if (title == null) return null;
+  // A download saved in the phone's Downloads opens there; one the app had to keep in its own
+  // folder opens the desktop's files instead.
+  final savedDownload = succeeded && item.savedToDownloads;
+  return BackgroundNotificationContent(
+    title: title,
+    text: savedDownload ? 'Saved to Downloads · Tap to open' : 'Tap to open',
+    target: OpenTarget(realm: item.realm, app: OpenTarget.appFor(item.kind)),
+    opensDownloads: savedDownload,
+    openFileUri: savedDownload ? item.savedUri : null,
+    openFileName: savedDownload ? item.file : null,
+  );
+}
+
+/// The notification's title for [item] alone, on [desktop].
+String _workTitle(BackgroundWorkItem item, String desktop) => switch (item.kind) {
+  BackgroundWorkKind.terminal =>
+    item.count == 1 ? 'Terminal session running on $desktop' : '${item.count} terminal sessions running on $desktop',
+  BackgroundWorkKind.upload => 'Uploading ${item.file} to $desktop',
+  BackgroundWorkKind.download => 'Downloading ${item.file} from $desktop',
+  BackgroundWorkKind.portForward =>
+    item.localPort != null && item.remotePort != null
+        ? 'Forwarding localhost:${item.localPort} → $desktop:${item.remotePort}'
+        : 'Forwarding ${item.count} ports to $desktop',
+};
+
+/// [item] in a list of tasks on one desktop, such as "2 terminal sessions".
+String _workPhrase(BackgroundWorkItem item) => switch (item.kind) {
+  BackgroundWorkKind.terminal => item.count == 1 ? 'terminal session' : '${item.count} terminal sessions',
+  BackgroundWorkKind.upload => 'uploading ${item.file}',
+  BackgroundWorkKind.download => 'downloading ${item.file}',
+  BackgroundWorkKind.portForward =>
+    item.localPort != null ? 'forwarding port ${item.localPort}' : 'forwarding ${item.count} ports',
+};
+
+String _sentence(String phrase) => phrase.isEmpty ? phrase : phrase[0].toUpperCase() + phrase.substring(1);
+
+/// How far a transfer has got, such as "42% · 3.1 MB of 7.4 MB".
+String? _transferProgress(BackgroundWorkItem item) {
+  final progress = item.progress;
+  if (progress == null) return null;
+  return '${(progress * 100).round()}% · ${formatSize(item.done!)} of ${formatSize(item.total!)}';
 }
 
 Future<void> _awaitPromoted(FlutterBackgroundService service) async {
