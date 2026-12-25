@@ -45,50 +45,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _chooseTheme(BuildContext context) async {
-    final theme = context.read<ThemeProvider>();
-    final selected = await showDialog<ThemeMode>(
+    await showDialog<void>(
       context: context,
       builder: (dialogContext) {
-        var pending = theme.mode;
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return SimpleDialog(
-              title: const Text('Choose Theme'),
-              children: [
-                RadioGroup<ThemeMode>(
-                  groupValue: pending,
-                  onChanged: (value) {
-                    if (value != null) {
-                      setDialogState(() => pending = value);
-                    }
-                  },
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      RadioListTile<ThemeMode>(title: const Text('System Default'), value: ThemeMode.system),
-                      RadioListTile<ThemeMode>(title: const Text('Light'), value: ThemeMode.light),
-                      RadioListTile<ThemeMode>(title: const Text('Dark'), value: ThemeMode.dark),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
-                      const SizedBox(width: 8),
-                      FilledButton(onPressed: () => Navigator.pop(dialogContext, pending), child: const Text('OK')),
-                    ],
-                  ),
-                ),
-              ],
-            );
-          },
+        final theme = dialogContext.watch<ThemeProvider>();
+        return SimpleDialog(
+          title: const Text('Choose Theme'),
+          children: [
+            RadioGroup<ThemeMode>(
+              groupValue: theme.mode,
+              onChanged: (value) {
+                if (value != null) theme.setTheme(value);
+              },
+              child: const Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  RadioListTile<ThemeMode>(title: Text('System Default'), value: ThemeMode.system),
+                  RadioListTile<ThemeMode>(title: Text('Light'), value: ThemeMode.light),
+                  RadioListTile<ThemeMode>(title: Text('Dark'), value: ThemeMode.dark),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('OK')),
+              ),
+            ),
+          ],
         );
       },
     );
-    if (selected != null) theme.setTheme(selected);
   }
 
   String _themeLabel(ThemeMode mode) {
