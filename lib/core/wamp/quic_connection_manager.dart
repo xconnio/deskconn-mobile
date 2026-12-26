@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:deskconn_mobile_app/core/network/connection_log.dart';
 import 'package:deskconn_mobile_app/core/constants.dart';
 import 'package:deskconn_mobile_app/core/network/connectivity_service.dart';
 import 'package:flutter/foundation.dart';
@@ -22,6 +23,7 @@ class QUICConnectionManager {
     _root = null;
     _connecting = null;
     if (root != null) {
+      debugPrint('[Connection] Closing QUIC root after network change');
       unawaited(root.close());
     }
   }
@@ -49,12 +51,15 @@ class QUICConnectionManager {
   }
 
   Future<Session> _openRealmSession(QUICSession root, String realm, QUICDialerConfig config) {
-    return root
-        .openSession(realm, config)
-        .timeout(
-          const Duration(seconds: 15),
-          onTimeout: () => throw TimeoutException('WAMP session open did not complete', const Duration(seconds: 15)),
-        );
+    return traceConnection(
+      'WAMP session authentication realm=$realm',
+      () => root
+          .openSession(realm, config)
+          .timeout(
+            const Duration(seconds: 15),
+            onTimeout: () => throw TimeoutException('WAMP session open did not complete', const Duration(seconds: 15)),
+          ),
+    );
   }
 
   static QUICDialerConfig _withoutDirect(QUICDialerConfig config) => config.direct == null
@@ -92,6 +97,7 @@ class QUICConnectionManager {
         }
         _root = newRoot;
         newRoot.onDisconnect(() {
+          debugPrint('[Connection] QUIC root session disconnected');
           if (_root == newRoot) {
             _root = null;
           }
@@ -123,7 +129,10 @@ class QUICConnectionManager {
   Future<void> close() async {
     final root = _root;
     _root = null;
-    await root?.close();
+    if (root != null) {
+      debugPrint('[Connection] Closing QUIC root');
+      await root.close();
+    }
   }
 }
 

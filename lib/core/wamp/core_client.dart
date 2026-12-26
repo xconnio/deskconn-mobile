@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:deskconn_mobile_app/core/network/connection_log.dart';
 import 'package:crypto/crypto.dart';
 import 'package:xconn/auth.dart';
 import 'package:xconn/quic.dart' as core;
@@ -105,17 +106,22 @@ Future<QUICSession> connectQUIC(
   String? certificateFingerprint,
 }) async {
   final host = Uri.parse('quic://$address').host;
-  final connection = await core.QUICConnection.connect(
-    address,
-    serverName: host,
-    verifyPeerCertificate: certificateFingerprint == null
-        ? null
-        : (chain) => sha256.convert(chain.first).toString() == certificateFingerprint,
+  unawaited(logDnsCandidates(host));
+  final connection = await traceConnection(
+    'QUIC connect $address',
+    () => core.QUICConnection.connect(
+      address,
+      serverName: host,
+      verifyPeerCertificate: certificateFingerprint == null
+          ? null
+          : (chain) => sha256.convert(chain.first).toString() == certificateFingerprint,
+    ),
   );
   try {
-    final session = await connection
-        .openSession(realm, client: core.Client(config: config))
-        .timeout(const Duration(seconds: 15));
+    final session = await traceConnection(
+      'WAMP root authentication realm=$realm',
+      () => connection.openSession(realm, client: core.Client(config: config)).timeout(const Duration(seconds: 15)),
+    );
     return QUICSession(session, connection);
   } catch (_) {
     await connection.close();

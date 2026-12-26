@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:deskconn_mobile_app/core/network/connection_log.dart';
 import 'package:deskconn_mobile_app/core/auth/standalone_login.dart';
 import 'package:deskconn_mobile_app/core/constants.dart';
 import 'package:deskconn_mobile_app/core/device/cryptosign_keys.dart';
@@ -69,7 +70,7 @@ class SessionProvider extends ChangeNotifier {
       throw Exception('No stored credentials to reconnect with');
     }
 
-    final newSession = await _signInStored(email, privateKey);
+    final newSession = await traceConnection('Stored sign-in', () => _signInStored(email, privateKey));
     session = newSession;
     notifyListeners();
     return newSession;
@@ -346,7 +347,10 @@ class SessionProvider extends ChangeNotifier {
 
   Future<int?> _keyExpiry(Session s, String publicKey) async {
     try {
-      final res = await s.call(DeskconnProcedures.principalList).timeout(DeskconnConfig.callTimeout);
+      final res = await traceConnection(
+        DeskconnProcedures.principalList,
+        () => s.call(DeskconnProcedures.principalList).timeout(DeskconnConfig.callTimeout),
+      );
       final principals = res.args.isEmpty ? const [] : res.args[0] as List;
       for (final p in principals) {
         if (p is Map && p['public_key'] == publicKey) return p['expires_at'] as int?;
@@ -377,9 +381,12 @@ class SessionProvider extends ChangeNotifier {
 
     Map? reply;
     try {
-      final res = await s
-          .call(DeskconnProcedures.principalRotate, args: [oldPublicKey, newPublicKey])
-          .timeout(DeskconnConfig.callTimeout);
+      final res = await traceConnection(
+        DeskconnProcedures.principalRotate,
+        () => s
+            .call(DeskconnProcedures.principalRotate, args: [oldPublicKey, newPublicKey])
+            .timeout(DeskconnConfig.callTimeout),
+      );
       reply = res.args.isEmpty ? null : res.args[0] as Map;
     } on ApplicationError catch (e) {
       // Refused: nothing changed.
@@ -441,14 +448,21 @@ class SessionProvider extends ChangeNotifier {
         final email = await DeviceIdentity.lastEmail();
 
         if (privateKey != null && email != null) {
-          final signedIn = opened = await _signInStored(email, privateKey);
+          final signedIn = await traceConnection('Stored sign-in', () => _signInStored(email, privateKey));
+          opened = signedIn;
 
-          final res = await signedIn.call(DeskconnProcedures.accountGet).timeout(DeskconnConfig.callTimeout);
+          final res = await traceConnection(
+            DeskconnProcedures.accountGet,
+            () => signedIn.call(DeskconnProcedures.accountGet).timeout(DeskconnConfig.callTimeout),
+          );
           if (res.args.isEmpty) throw Exception("Empty account");
 
           account = Map<String, dynamic>.from(res.args[0] as Map);
 
-          session = opened = await _rotatePrincipalIfExpiringSoon(signedIn, email);
+          session = opened = await traceConnection(
+            'Principal rotation check',
+            () => _rotatePrincipalIfExpiringSoon(signedIn, email),
+          );
 
           await loadDesktops();
 
@@ -490,7 +504,10 @@ class SessionProvider extends ChangeNotifier {
 
     try {
       final s = await _ensureSession();
-      final res = await s.call(DeskconnProcedures.resourceList).timeout(DeskconnConfig.callTimeout);
+      final res = await traceConnection(
+        DeskconnProcedures.resourceList,
+        () => s.call(DeskconnProcedures.resourceList).timeout(DeskconnConfig.callTimeout),
+      );
       final machines = res.args.isEmpty ? const [] : res.args[0] as List;
       desktops = machines.map((e) => Map<String, dynamic>.from(e as Map)).toList();
       error = null;
