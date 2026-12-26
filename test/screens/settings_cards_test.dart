@@ -24,10 +24,10 @@ void main() {
 
     final cards = find.byType(AppCard);
     expect(cards, findsNWidgets(2));
-    for (final title in ['Account', 'Theme']) {
+    for (final title in ['Account', 'Connection', 'Theme']) {
       expect(find.descendant(of: cards.first, matching: find.text(title)), findsOneWidget);
     }
     expect(find.descendant(of: cards.last, matching: find.text('Logout')), findsOneWidget);
-    expect(find.descendant(of: cards.first, matching: find.byType(AppCardDivider)), findsOneWidget);
+    expect(find.descendant(of: cards.first, matching: find.byType(AppCardDivider)), findsNWidgets(2));
   });
 }

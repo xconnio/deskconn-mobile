@@ -20,9 +20,14 @@ class Session {
   final Future<void> Function()? _release;
   Future<void>? _closing;
 
-  bool isConnected() => native.isConnected;
+  /// False from the start of [close], which can wait seconds for a dead network, so that nothing
+  /// reuses a closing session.
+  bool isConnected() => _closing == null && native.isConnected;
 
   int get id => native.id;
+
+  /// The transport to the router, such as `quic` or `yamux`.
+  String? get transport => native.transport;
 
   /// The path new calls use: the hub until a direct path is up, and again when it drops.
   Future<core.ConnectionPath> path() => native.path();

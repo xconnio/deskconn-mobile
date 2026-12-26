@@ -32,6 +32,17 @@ void main() {
     expect(manager.activeRealms.value, isEmpty);
     expect(reported.toSet(), realms);
   });
+
+  test('a protocol change drops the sessions of the old protocol and reports it', () async {
+    const realm = 'test.protocol.change';
+    manager.cacheConnection(realm, DesktopConnection(session: _Session(), isP2P: false));
+    final dropped = manager.disconnects.first;
+
+    await manager.reconnectAll();
+
+    expect(await dropped, realm);
+    expect(manager.peek(realm), isNull);
+  });
 }
 
 class _Session implements Session {

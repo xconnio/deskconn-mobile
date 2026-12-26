@@ -51,7 +51,8 @@ compiled into the app, rather than loaded from a `.env` file.
 
 To build against another router, such as staging, pass an XConn URL. The default
 `xconn://api.deskconn.com` uses port 443 and tries QUIC with Yamux over TLS
-as the TCP fallback. Include a port for a router on a different port.
+as the TCP fallback. Users can limit it to QUIC or Yamux in Settings > Connection,
+which replaces the URL's scheme. Include a port for a router on a different port.
 
 ```sh
 flutter run --dart-define=DESKCONN_ROUTER=xconn://staging-api.deskconn.com

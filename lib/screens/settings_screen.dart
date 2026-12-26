@@ -2,6 +2,7 @@ import 'package:deskconn_mobile_app/core/responsive.dart';
 import 'package:deskconn_mobile_app/providers/session_provider.dart';
 import 'package:deskconn_mobile_app/providers/theme_provider.dart';
 import 'package:deskconn_mobile_app/screens/account_screen.dart';
+import 'package:deskconn_mobile_app/screens/connection_screen.dart';
 import 'package:deskconn_mobile_app/screens/sign_in_screen.dart';
 import 'package:deskconn_mobile_app/theme/spacing.dart';
 import 'package:deskconn_mobile_app/widgets/app_card.dart';
@@ -114,6 +115,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   trailing: const Icon(Icons.chevron_right, size: 20),
                   onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const AccountScreen())),
                 ),
+                // A standalone machine is reached without the cloud.
+                if (context.watch<SessionProvider>().standalone == null) ...[
+                  const AppCardDivider(),
+                  SettingsTile(
+                    icon: Icons.settings_ethernet,
+                    title: 'Connection',
+                    trailing: const Icon(Icons.chevron_right, size: 20),
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ConnectionScreen())),
+                  ),
+                ],
                 if (isDesktopLayout(context)) ...[
                   const AppCardDivider(),
                   SwitchListTile(
