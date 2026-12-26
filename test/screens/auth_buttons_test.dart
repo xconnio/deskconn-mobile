@@ -45,6 +45,7 @@ void main() {
 
   testWidgets('Sign in: disabled until the email is valid and a password is entered', (tester) async {
     await _pump(tester, const SignInScreen());
+    expect(find.widgetWithText(TextButton, 'Connect to a standalone machine'), findsOneWidget);
     expect(_enabled(tester, 'Sign in'), isFalse);
 
     await tester.enterText(_field('Email'), 'name@');

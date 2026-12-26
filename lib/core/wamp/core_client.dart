@@ -5,14 +5,13 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:deskconn_mobile_app/core/network/connection_log.dart';
-import 'package:crypto/crypto.dart';
 import 'package:xconn/auth.dart';
-import 'package:xconn/quic.dart' as core;
 import 'package:xconn/xconn.dart' as core;
 
 export 'package:xconn/auth.dart';
 export 'package:xconn/serializers.dart';
-export 'package:xconn/xconn.dart' show ApplicationError, Result, Invocation, Event, ConnectionPath, DirectConfig;
+export 'package:xconn/xconn.dart'
+    show ApplicationError, ClientConfig, Result, Invocation, Event, ConnectionPath, DirectConfig;
 
 class Session {
   Session(this.native, {Future<void> Function()? release}) : _release = release;
@@ -75,58 +74,32 @@ class Session {
   }();
 }
 
-typedef QUICDialerConfig = core.ClientConfig;
-
 /// A client config that also negotiates a direct path to the realm's edge in the
-/// background, if [direct] is set.
+/// background, if [direct] is set. A hex SHA-256 [certificateFingerprint] pins the
+/// server's certificate in place of the usual trust checks.
 core.ClientConfig clientConfig({
   required IClientAuthenticator authenticator,
   required core.Serializer serializer,
   bool direct = false,
+  String? certificateFingerprint,
 }) => core.ClientConfig(
   authenticator: authenticator,
   serializer: serializer,
   direct: direct ? const core.DirectConfig() : null,
+  certificateFingerprint: certificateFingerprint == null ? null : _decodeHex(certificateFingerprint),
 );
 
-/// A dedicated connection owns its root session and every associated relay stream.
-class QUICSession extends Session {
-  QUICSession(super.native, this.connection) : super(release: connection.close);
+Uint8List _decodeHex(String hex) =>
+    Uint8List.fromList([for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16)]);
 
-  final core.QUICConnection connection;
-
-  Future<Session> openSession(String realm, QUICDialerConfig config) async =>
-      Session(await connection.openSession(realm, client: core.Client(config: config)));
-}
-
-Future<QUICSession> connectQUIC(
-  String address,
-  String realm,
-  QUICDialerConfig config, {
-  String? certificateFingerprint,
-}) async {
-  final host = Uri.parse('quic://$address').host;
-  unawaited(logDnsCandidates(host));
-  final connection = await traceConnection(
-    'QUIC connect $address',
-    () => core.QUICConnection.connect(
-      address,
-      serverName: host,
-      verifyPeerCertificate: certificateFingerprint == null
-          ? null
-          : (chain) => sha256.convert(chain.first).toString() == certificateFingerprint,
-    ),
+Future<Session> connectSession(String url, String realm, core.ClientConfig config) async {
+  final uri = Uri.parse(url.contains('://') ? url : 'xconn://$url');
+  unawaited(logDnsCandidates(uri.host));
+  final native = await traceConnection(
+    'WAMP connect host=${uri.host} realm=$realm',
+    () => core.Client(config: config).connect(uri.toString(), realm).timeout(const Duration(seconds: 15)),
   );
-  try {
-    final session = await traceConnection(
-      'WAMP root authentication realm=$realm',
-      () => connection.openSession(realm, client: core.Client(config: config)).timeout(const Duration(seconds: 15)),
-    );
-    return QUICSession(session, connection);
-  } catch (_) {
-    await connection.close();
-    rethrow;
-  }
+  return Session(native);
 }
 
 class RPCByteStream {

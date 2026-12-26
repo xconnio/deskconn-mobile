@@ -11,7 +11,7 @@ import 'package:deskconn_mobile_app/core/errors/deskconn_error_mapper.dart';
 import 'package:deskconn_mobile_app/core/network/connectivity_service.dart';
 import 'package:deskconn_mobile_app/core/operation_result.dart';
 import 'package:deskconn_mobile_app/core/wamp/desktop_connection_manager.dart';
-import 'package:deskconn_mobile_app/core/wamp/quic_connection_manager.dart';
+import 'package:deskconn_mobile_app/core/wamp/cloud_connection_manager.dart';
 import 'package:deskconn_mobile_app/core/wamp/wamp_client.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
@@ -109,7 +109,7 @@ class SessionProvider extends ChangeNotifier {
     } catch (e) {
       debugPrint('loginStandalone failed: $e');
       return OperationResult.failure(
-        e is StateError && e.message.contains('certificate')
+        StandaloneLogin.isCertificateMismatch(e)
             ? DeskconnErrorMessages.standaloneCertificateMismatch
             : DeskconnErrorMapper.messageFor(
                 e,
@@ -552,7 +552,7 @@ class SessionProvider extends ChangeNotifier {
     } catch (_) {}
 
     try {
-      await QUICConnectionManager().close();
+      await CloudConnectionManager().close();
     } catch (_) {}
 
     try {

@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:deskconn_mobile_app/core/wamp/core_client.dart';
 import 'package:deskconn_mobile_app/core/wamp/core_webrtc.dart' as rtc;
@@ -133,14 +132,10 @@ void main() {
       process.stderr.transform(utf8.decoder).listen(stderr.write);
       final line = await process.stdout.transform(utf8.decoder).transform(const LineSplitter()).first;
       final fixture = jsonDecode(line) as Map<String, dynamic>;
-      final certificate = base64Decode(
-        (fixture['certificate'] as String).replaceAll(RegExp(r'-----[^-]+-----|\s'), ''),
-      );
-      final routed = await connectQUIC(
-        fixture['quic'] as String,
+      final routed = await connectSession(
+        'xconn://${fixture['quic']}',
         fixture['realm'] as String,
-        QUICDialerConfig(authenticator: AnonymousAuthenticator('client'), serializer: MsgPackSerializer()),
-        certificateFingerprint: sha256.convert(certificate).toString(),
+        ClientConfig(authenticator: AnonymousAuthenticator('client'), serializer: MsgPackSerializer()),
       );
       addTearDown(routed.close);
       await features(routed, fixture, 'routed');

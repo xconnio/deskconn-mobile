@@ -1,4 +1,4 @@
-import 'package:deskconn_mobile_app/core/wamp/quic_connection_manager.dart';
+import 'package:deskconn_mobile_app/core/wamp/cloud_connection_manager.dart';
 import 'package:deskconn_mobile_app/core/wamp/core_client.dart';
 
 class WampClient {
@@ -7,17 +7,17 @@ class WampClient {
   Session get session => _session!;
 
   Future<Session> connectCra({required String email, required String password, required String realm}) async {
-    _session = await QUICConnectionManager().openSession(
+    _session = await CloudConnectionManager().openSession(
       realm,
-      QUICDialerConfig(authenticator: WAMPCRAAuthenticator(email, password), serializer: MsgPackSerializer()),
+      ClientConfig(authenticator: WAMPCRAAuthenticator(email, password), serializer: MsgPackSerializer()),
     );
     return _session!;
   }
 
   Future<Session> connectCryptoSign({required String authId, required String privateKey, required String realm}) async {
-    _session = await QUICConnectionManager().openSession(
+    _session = await CloudConnectionManager().openSession(
       realm,
-      QUICDialerConfig(authenticator: CryptoSignAuthenticator(authId, privateKey), serializer: MsgPackSerializer()),
+      ClientConfig(authenticator: CryptoSignAuthenticator(authId, privateKey), serializer: MsgPackSerializer()),
     );
     return _session!;
   }
@@ -29,7 +29,7 @@ class WampClient {
     required Serializer serializer,
     bool direct = false,
   }) async {
-    _session = await QUICConnectionManager().openSession(
+    _session = await CloudConnectionManager().openSession(
       realm,
       clientConfig(authenticator: CryptoSignAuthenticator(authId, privateKey), serializer: serializer, direct: direct),
     );

@@ -4,7 +4,7 @@ import 'package:deskconn_mobile_app/core/constants.dart';
 import 'package:deskconn_mobile_app/core/errors/deskconn_error_messages.dart';
 import 'package:deskconn_mobile_app/core/errors/deskconn_error_mapper.dart';
 import 'package:deskconn_mobile_app/core/operation_result.dart';
-import 'package:deskconn_mobile_app/core/wamp/quic_connection_manager.dart';
+import 'package:deskconn_mobile_app/core/wamp/cloud_connection_manager.dart';
 import 'package:deskconn_mobile_app/core/wamp/core_client.dart';
 
 class AuthProvider extends ChangeNotifier {
@@ -24,9 +24,9 @@ class AuthProvider extends ChangeNotifier {
 
   Future<Session> _getSession() async {
     if (_session == null || !_session!.isConnected()) {
-      _session = await QUICConnectionManager().openSession(
+      _session = await CloudConnectionManager().openSession(
         DeskconnConfig.realm,
-        QUICDialerConfig(
+        ClientConfig(
           authenticator: CryptoSignAuthenticator(DeskconnConfig.mobileAppAuthID, DeskconnConfig.servicePrivateKey),
         ),
       );
