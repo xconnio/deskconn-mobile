@@ -2,7 +2,7 @@ const bool defaultWebRtcEnabled = true;
 
 class DeskconnConfig {
   // The cloud router; another one (staging) with --dart-define=DESKCONN_ROUTER=host:port.
-  static const String quicAddr = String.fromEnvironment("DESKCONN_ROUTER", defaultValue: "api.deskconn.com:8081");
+  static const String quicAddr = String.fromEnvironment("DESKCONN_ROUTER", defaultValue: "api.deskconn.com:443");
   static const String wampWsUrl = "wss://api.deskconn.com/ws";
   static const String realm = "com.deskconn";
   static const String standaloneRealm = "com.deskconn.standalone";
