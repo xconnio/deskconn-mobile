@@ -45,7 +45,9 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
   }
 
   Future<void> _choose(CloudProtocol protocol) async {
-    if (DesktopConnectionManager().activeRealms.value.isNotEmpty) {
+    // Machines that are only reconnecting have nothing open to interrupt.
+    final manager = DesktopConnectionManager();
+    if (manager.activeRealms.value.any((realm) => manager.peek(realm) != null)) {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
@@ -81,7 +83,7 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
       title: 'Cloud',
       subtitle: 'Could not connect',
       trailing: _protocol == CloudProtocol.automatic
-          ? null
+          ? TextButton(onPressed: () => _track(provider.retryCloud()), child: const Text('Try again'))
           : TextButton(onPressed: () => _choose(CloudProtocol.automatic), child: const Text('Switch to Automatic')),
     );
   }

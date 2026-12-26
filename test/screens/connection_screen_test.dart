@@ -1,5 +1,6 @@
 import 'package:deskconn_mobile_app/core/wamp/cloud_connection_manager.dart';
 import 'package:deskconn_mobile_app/core/wamp/cloud_protocol.dart';
+import 'package:deskconn_mobile_app/core/wamp/core_client.dart' show Session;
 import 'package:deskconn_mobile_app/core/wamp/desktop_connection_manager.dart';
 import 'package:deskconn_mobile_app/providers/session_provider.dart';
 import 'package:deskconn_mobile_app/providers/theme_provider.dart';
@@ -12,6 +13,10 @@ import 'package:provider/provider.dart';
 
 class _FakeSessionProvider extends SessionProvider {
   final chosen = <CloudProtocol>[];
+  int retries = 0;
+
+  @override
+  Future<void> retryCloud() async => retries++;
 
   @override
   Future<void> setCloudProtocol(CloudProtocol protocol) async => chosen.add(protocol);
@@ -55,8 +60,41 @@ void main() {
     expect(provider.chosen, [CloudProtocol.quic, CloudProtocol.automatic]);
   });
 
-  testWidgets('with a machine open, changing the protocol asks first', (tester) async {
+  testWidgets('when Automatic fails, it can be tried again', (tester) async {
+    final provider = await _pump(tester, const ConnectionScreen());
+    await tester.tap(find.text('Try again'));
+    await tester.pumpAndSettle();
+    expect(provider.retries, 1);
+    expect(provider.chosen, isEmpty);
+  });
+
+  testWidgets('losing the cloud session updates the status', (tester) async {
+    final provider = await _pump(tester, const ConnectionScreen());
+    final session = _LiveSession();
+    provider.session = session;
+    provider.updateAccount({});
+    await tester.pump();
+    expect(find.text('Connected over QUIC'), findsOneWidget);
+
+    session.drop();
+    await tester.pump();
+    expect(find.text('Could not connect'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+  });
+
+  testWidgets('with machines only reconnecting, changing the protocol does not ask', (tester) async {
     DesktopConnectionManager().activeRealms.value = const {'realm'};
+    final provider = await _pump(tester, const ConnectionScreen());
+
+    await tester.tap(find.text('TCP (Yamux)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Change protocol?'), findsNothing);
+    expect(provider.chosen, [CloudProtocol.tcp]);
+  });
+
+  testWidgets('with a machine open, changing the protocol asks first', (tester) async {
+    DesktopConnectionManager().cacheConnection('realm', DesktopConnection(session: _LiveSession(), isP2P: false));
+    addTearDown(() => DesktopConnectionManager().release('realm'));
     final provider = await _pump(tester, const ConnectionScreen());
 
     await tester.tap(find.text('TCP (Yamux)'));
@@ -80,4 +118,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(provider.chosen, [CloudProtocol.automatic]);
   });
+}
+
+class _LiveSession implements Session {
+  bool _connected = true;
+  void Function()? _onDisconnect;
+
+  void drop() {
+    _connected = false;
+    _onDisconnect?.call();
+  }
+
+  @override
+  bool isConnected() => _connected;
+
+  @override
+  String? get transport => 'quic';
+
+  @override
+  void onDisconnect(void Function() callback) => _onDisconnect = callback;
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

@@ -38,6 +38,7 @@ class SessionProvider extends ChangeNotifier {
     try {
       final old = session;
       session = null;
+      notifyListeners();
       try {
         await old?.close();
       } catch (_) {}
@@ -51,7 +52,18 @@ class SessionProvider extends ChangeNotifier {
     }
   }
 
-  Session? session;
+  Session? _session;
+
+  Session? get session => _session;
+
+  /// Listeners show whether the cloud is connected, so they also hear when it disconnects.
+  set session(Session? value) {
+    _session = value;
+    value?.onDisconnect(() {
+      if (identical(_session, value)) notifyListeners();
+    });
+  }
+
   Session? _signInSession;
   Map<String, dynamic>? account;
   String? error;
@@ -77,10 +89,17 @@ class SessionProvider extends ChangeNotifier {
     final saved = CloudConnectionManager().setProtocol(protocol);
     // An attempt over the previous protocol can only fail now; don't join it.
     _reconnecting = null;
+    // Before waiting for the save: a machine whose session closes meanwhile would be missed.
+    if (loggedIn) unawaited(DesktopConnectionManager().reconnectAll());
     await saved;
     if (!loggedIn) return initialize();
-    unawaited(DesktopConnectionManager().reconnectAll());
     await loadDesktops();
+  }
+
+  /// Tries the cloud again, and the machines that went offline with it.
+  Future<void> retryCloud() {
+    unawaited(DesktopConnectionManager().reconnectDropped());
+    return loadDesktops();
   }
 
   Future<Session> _reconnect() async {
