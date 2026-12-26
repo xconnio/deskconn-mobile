@@ -383,6 +383,7 @@ class DesktopConnectionManager {
       await _dropConnection(key, existing, reason: 'cached session disconnected', notify: false);
     }
 
+    final generation = _connectGeneration;
     final connection = await _negotiateConnection(
       realm: realm,
       authId: authId,
@@ -390,9 +391,10 @@ class DesktopConnectionManager {
       privateKey: privateKey,
     );
 
-    // Closed while negotiating: it must not replace a newer connection.
-    if (!connection.session.isConnected()) {
-      unawaited(connection.dispose());
+    // Closed or superseded while negotiating: it must not replace a newer connection.
+    if (generation != _connectGeneration || !connection.session.isConnected()) {
+      final disposeFuture = connection.dispose();
+      if (connection.negotiatesDirect) _markWebRtcDisposed(realm, disposeFuture);
       throw StateError('Session closed while connecting');
     }
 
@@ -656,7 +658,21 @@ class DesktopConnectionManager {
 
   Future<void> verifyConnections() => _runHeartbeat(strict: true);
 
-  /// Reconnects the open machines after their cloud sessions were closed to change protocol.
+  /// Raised by [reconnectAll], so that attempts it superseded don't cache their connection.
+  int _connectGeneration = 0;
+
+  /// The machines still in use, including those whose reconnect attempts gave up.
+  Iterable<String> get _restorableRealms => _savedConfigs.keys.where(
+    (realm) => _everConnectedRealms.contains('session:$realm') && !_suspendedRealms.contains(realm),
+  );
+
+  /// Reconnects the machines in use that are offline, and leaves live ones alone.
+  Future<void> reconnectDropped() => Future.wait([
+    for (final realm in _restorableRealms.toList())
+      if (peek(realm) == null && !_activeReconnectingRealms.contains(realm)) _reconnectRealm(_savedConfigs[realm]!),
+  ]);
+
+  /// Reconnects the machines in use after their cloud sessions were closed to change protocol.
   Future<void> reconnectAll() async {
     String realmOf(String key) => key.substring('session:'.length);
     final configs = [
@@ -664,11 +680,13 @@ class DesktopConnectionManager {
         ..._connections.keys.map(realmOf),
         ..._pendingConnections.keys.map(realmOf),
         ..._activeReconnectingRealms,
+        ..._restorableRealms,
       })
         ?_savedConfigs[realm],
     ];
     // Attempts over the previous protocol can only fail. Joining one would look like a WebRTC
     // failure and reconnect the machine without a direct path.
+    _connectGeneration++;
     _pendingConnections.clear();
     _activeReconnectingRealms.addAll(configs.map((config) => config.realm));
     _recomputeReconnecting();
@@ -685,8 +703,7 @@ class DesktopConnectionManager {
         if (key.startsWith('session:')) key.substring('session:'.length),
       for (final key in _pendingConnections.keys)
         if (key.startsWith('session:')) key.substring('session:'.length),
-      for (final realm in _savedConfigs.keys)
-        if (_everConnectedRealms.contains('session:$realm') && !_suspendedRealms.contains(realm)) realm,
+      ..._restorableRealms,
     };
 
     if (realmsToReconnect.isNotEmpty) {
