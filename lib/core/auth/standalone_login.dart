@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:deskconn_mobile_app/core/wamp/core_client.dart';
@@ -29,17 +28,19 @@ class StandaloneLogin {
   IClientAuthenticator get authenticator =>
       privateKey != null ? CryptoSignAuthenticator(authId, privateKey!) : WAMPCRAAuthenticator(authId, password ?? '');
 
-  Future<QUICSession> connect(String realm, {bool direct = false}) {
-    return connectQUIC(
-      address,
-      realm,
-      clientConfig(authenticator: authenticator, serializer: MsgPackSerializer(), direct: direct),
+  Future<Session> connect(String realm, {bool direct = false}) => connectSession(
+    'quic://$address',
+    realm,
+    clientConfig(
+      authenticator: authenticator,
+      serializer: MsgPackSerializer(),
+      direct: direct,
       certificateFingerprint: certificateFingerprint,
-    ).timeout(
-      const Duration(seconds: 15),
-      onTimeout: () => throw TimeoutException('QUIC connect did not complete', const Duration(seconds: 15)),
-    );
-  }
+    ),
+  );
+
+  /// Whether [error] means the machine presented a certificate other than the pinned one.
+  static bool isCertificateMismatch(Object error) => error.toString().contains('certificate fingerprint mismatch');
 
   static String parseAddress(String raw) {
     final input = raw.trim();

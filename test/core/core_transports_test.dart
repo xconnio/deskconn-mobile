@@ -3,10 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+import 'package:deskconn_mobile_app/core/auth/standalone_login.dart';
 import 'package:deskconn_mobile_app/core/wamp/core_client.dart';
 import 'package:deskconn_mobile_app/core/wamp/core_webrtc.dart' as rtc;
 import 'package:flutter_test/flutter_test.dart';
-import 'package:xconn/quic.dart' as core;
 import 'package:xconn/xconn.dart' as core;
 
 void main() {
@@ -24,17 +25,9 @@ void main() {
       await server.exitCode;
     });
 
-    test('dedicated QUIC session owns relay bytes, EOF and its connection', () async {
-      final cert = addresses['quic_certificate'] as String;
-      final certificate = Uint8List.fromList([
-        for (var i = 0; i < cert.length; i += 2) int.parse(cert.substring(i, i + 2), radix: 16),
-      ]);
-      final connection = await core.QUICConnection.connect(
-        addresses['quic'] as String,
-        serverName: 'localhost',
-        certificate: certificate,
-      );
-      final session = QUICSession(await connection.openSession('realm'), connection);
+    test('xconn URL carries RPC streams over QUIC', () async {
+      final session = await connectSession('xconn://${addresses['quic']}', 'realm', ClientConfig());
+      expect(session.native.transport, 'quic');
       addTearDown(session.close);
       expect((await session.call('echo', args: [42])).args, [42]);
       final stream = await session.openRPCStream('rpc.stream');
@@ -44,6 +37,24 @@ void main() {
       await stream.close();
       await session.close();
       expect(session.isConnected(), isFalse);
+    });
+
+    test('a pinned QUIC session accepts only the matching certificate', () async {
+      final hex = addresses['quic_certificate'] as String;
+      final certificate = [for (var i = 0; i < hex.length; i += 2) int.parse(hex.substring(i, i + 2), radix: 16)];
+      Future<Session> connect(String fingerprint) => connectSession(
+        'quic://${addresses['quic']}',
+        'realm',
+        clientConfig(
+          authenticator: AnonymousAuthenticator(''),
+          serializer: MsgPackSerializer(),
+          certificateFingerprint: fingerprint,
+        ),
+      );
+      final session = await connect(sha256.convert(certificate).toString());
+      addTearDown(session.close);
+      expect((await session.call('echo', args: [42])).args, [42]);
+      await expectLater(connect('00' * 32), throwsA(predicate<Object>(StandaloneLogin.isCertificateMismatch)));
     });
 
     test('WebRTC app channels preserve text keys and opaque encrypted packets', () async {
