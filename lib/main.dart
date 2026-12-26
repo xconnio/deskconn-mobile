@@ -9,6 +9,8 @@ import 'package:deskconn_mobile_app/core/share/share_service.dart';
 import 'package:deskconn_mobile_app/core/terminal/terminal_background_service.dart';
 import 'package:deskconn_mobile_app/core/terminal/terminal_registry.dart';
 import 'package:deskconn_mobile_app/core/terminal/terminal_screen.dart';
+import 'package:deskconn_mobile_app/core/wamp/cloud_connection_manager.dart';
+import 'package:deskconn_mobile_app/core/wamp/cloud_protocol.dart';
 import 'package:deskconn_mobile_app/core/wamp/desktop_connection_manager.dart';
 import 'package:deskconn_mobile_app/core/wamp/last_used_realm_store.dart';
 import 'package:deskconn_mobile_app/providers/auth_provider.dart';
@@ -98,6 +100,7 @@ Future<void> main() async {
 
   // A broken preferences store must not keep the app from starting: fall back to System Default.
   final themeMode = await ThemeProvider.loadSavedMode().catchError((_) => ThemeMode.system);
+  CloudConnectionManager().protocol = await CloudProtocol.loadSaved().catchError((_) => CloudProtocol.automatic);
   runApp(DeskconnApp(initialThemeMode: themeMode));
 
   unawaited(_initializeAppServices());

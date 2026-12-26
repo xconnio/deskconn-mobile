@@ -1,5 +1,7 @@
 import 'package:deskconn_mobile_app/providers/session_provider.dart';
 import 'package:deskconn_mobile_app/core/errors/deskconn_error_messages.dart';
+import 'package:deskconn_mobile_app/core/wamp/cloud_connection_manager.dart';
+import 'package:deskconn_mobile_app/core/wamp/cloud_protocol.dart';
 import 'package:deskconn_mobile_app/screens/forgot_password_screen.dart';
 import 'package:deskconn_mobile_app/screens/sign_in_otp_screen.dart';
 import 'package:deskconn_mobile_app/screens/sign_up_screen.dart';
@@ -77,6 +79,7 @@ class _SignInScreenState extends State<SignInScreen> {
   @override
   Widget build(BuildContext context) {
     final session = context.watch<SessionProvider>();
+    final protocol = CloudConnectionManager().protocol;
 
     return Scaffold(
       appBar: AppBar(backgroundColor: Colors.transparent, elevation: 0, actions: const [ThemeToggleButton()]),
@@ -193,6 +196,12 @@ class _SignInScreenState extends State<SignInScreen> {
                   : () => Navigator.push(context, MaterialPageRoute(builder: (_) => const StandaloneSignInScreen())),
               child: const Text('Connect to a standalone machine'),
             ),
+            // Settings is out of reach here, so a protocol this network blocks must be undone here.
+            if (protocol != CloudProtocol.automatic)
+              TextButton(
+                onPressed: session.isLoading ? null : () => session.setCloudProtocol(CloudProtocol.automatic),
+                child: Text('Using ${protocol.label} only. Switch to Automatic'),
+              ),
           ],
         ),
       ),

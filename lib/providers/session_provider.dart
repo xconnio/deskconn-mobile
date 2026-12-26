@@ -12,6 +12,7 @@ import 'package:deskconn_mobile_app/core/network/connectivity_service.dart';
 import 'package:deskconn_mobile_app/core/operation_result.dart';
 import 'package:deskconn_mobile_app/core/wamp/desktop_connection_manager.dart';
 import 'package:deskconn_mobile_app/core/wamp/cloud_connection_manager.dart';
+import 'package:deskconn_mobile_app/core/wamp/cloud_protocol.dart';
 import 'package:deskconn_mobile_app/core/wamp/wamp_client.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
@@ -60,7 +61,26 @@ class SessionProvider extends ChangeNotifier {
   Future<Session> _ensureSession() {
     final current = session;
     if (current != null && current.isConnected()) return Future.value(current);
-    return _reconnecting ??= _reconnect().whenComplete(() => _reconnecting = null);
+    final running = _reconnecting;
+    if (running != null) return running;
+    late final Future<Session> attempt;
+    attempt = _reconnect().whenComplete(() {
+      // A protocol change may have started a newer attempt meanwhile.
+      if (identical(_reconnecting, attempt)) _reconnecting = null;
+    });
+    return _reconnecting = attempt;
+  }
+
+  /// Switches the cloud connection to [protocol] and reconnects, or restores the stored sign-in
+  /// if an earlier attempt to restore it failed.
+  Future<void> setCloudProtocol(CloudProtocol protocol) async {
+    final saved = CloudConnectionManager().setProtocol(protocol);
+    // An attempt over the previous protocol can only fail now; don't join it.
+    _reconnecting = null;
+    await saved;
+    if (!loggedIn) return initialize();
+    unawaited(DesktopConnectionManager().reconnectAll());
+    await loadDesktops();
   }
 
   Future<Session> _reconnect() async {
@@ -501,6 +521,7 @@ class SessionProvider extends ChangeNotifier {
 
     desktopsLoading = true;
     notifyListeners();
+    final protocol = CloudConnectionManager().protocol;
 
     try {
       final s = await _ensureSession();
@@ -512,7 +533,8 @@ class SessionProvider extends ChangeNotifier {
       desktops = machines.map((e) => Map<String, dynamic>.from(e as Map)).toList();
       error = null;
     } catch (e) {
-      error = "Failed to load desktops";
+      // A protocol change ends the running load and starts its own.
+      if (protocol == CloudConnectionManager().protocol) error = "Failed to load desktops";
     } finally {
       desktopsLoading = false;
       notifyListeners();
@@ -554,6 +576,7 @@ class SessionProvider extends ChangeNotifier {
     try {
       await CloudConnectionManager().close();
     } catch (_) {}
+    CloudConnectionManager().protocol = CloudProtocol.automatic;
 
     try {
       final prefs = await SharedPreferences.getInstance();

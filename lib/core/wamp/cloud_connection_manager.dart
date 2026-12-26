@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:deskconn_mobile_app/core/constants.dart';
 import 'package:deskconn_mobile_app/core/network/connectivity_service.dart';
+import 'package:deskconn_mobile_app/core/wamp/cloud_protocol.dart';
 import 'package:deskconn_mobile_app/core/wamp/core_client.dart';
 import 'package:flutter/foundation.dart';
 
@@ -19,11 +20,26 @@ class CloudConnectionManager {
   final _sessions = <Session>{};
   int _generation = 0;
 
+  /// The protocol new sessions use. main() loads the saved one before the app connects.
+  CloudProtocol protocol = CloudProtocol.automatic;
+
+  /// Closes every session, so that the next ones use [value], and saves it.
+  Future<void> setProtocol(CloudProtocol value) async {
+    protocol = value;
+    // Not awaited: on a network that dropped the old protocol, a close waits out its timeout.
+    unawaited(close().catchError((Object e) => debugPrint('Closing cloud sessions failed: $e')));
+    try {
+      await value.save();
+    } catch (e) {
+      debugPrint('Saving the cloud protocol failed: $e');
+    }
+  }
+
   Future<Session> openSession(String realm, ClientConfig config) async {
     final generation = _generation;
     try {
       final session = await _withRetry(
-        () => connectSession(DeskconnConfig.routerUrl, realm, config),
+        () => connectSession(protocol.apply(DeskconnConfig.routerUrl), realm, config),
         generation: generation,
       );
       if (generation != _generation) {

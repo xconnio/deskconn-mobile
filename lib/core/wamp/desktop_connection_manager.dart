@@ -390,6 +390,12 @@ class DesktopConnectionManager {
       privateKey: privateKey,
     );
 
+    // Closed while negotiating: it must not replace a newer connection.
+    if (!connection.session.isConnected()) {
+      unawaited(connection.dispose());
+      throw StateError('Session closed while connecting');
+    }
+
     _connections[key] = connection;
     _everConnectedRealms.add(key);
     _publishActive();
@@ -649,6 +655,29 @@ class DesktopConnectionManager {
   static bool isDirectUnsupported(String? error) => error != null && error.contains('no_such_procedure');
 
   Future<void> verifyConnections() => _runHeartbeat(strict: true);
+
+  /// Reconnects the open machines after their cloud sessions were closed to change protocol.
+  Future<void> reconnectAll() async {
+    String realmOf(String key) => key.substring('session:'.length);
+    final configs = [
+      for (final realm in {
+        ..._connections.keys.map(realmOf),
+        ..._pendingConnections.keys.map(realmOf),
+        ..._activeReconnectingRealms,
+      })
+        ?_savedConfigs[realm],
+    ];
+    // Attempts over the previous protocol can only fail. Joining one would look like a WebRTC
+    // failure and reconnect the machine without a direct path.
+    _pendingConnections.clear();
+    _activeReconnectingRealms.addAll(configs.map((config) => config.realm));
+    _recomputeReconnecting();
+
+    for (final entry in _connections.entries.toList()) {
+      await _dropConnection(entry.key, entry.value, reason: 'protocol changed');
+    }
+    await Future.wait(configs.map(_reconnectRealm));
+  }
 
   Future<void> _handleNetworkChanged() async {
     final realmsToReconnect = <String>{
