@@ -25,6 +25,8 @@ concurrency:
 jobs:
   build-aab:
     runs-on: ubuntu-latest
+    env:
+      TRACK: ${{ inputs.track || 'internal' }}
 
     steps:
       - uses: actions/checkout@v4
@@ -60,7 +62,9 @@ jobs:
       - name: Build App Bundle
         run: |
           BASE=$(grep '^version:' pubspec.yaml | sed 's/.*+//')
-          flutter build appbundle --no-tree-shake-icons --target-platform android-arm64 --build-number=$((BASE + ${{ github.run_number }}))
+          BUILD=$((BASE + GITHUB_RUN_NUMBER))
+          echo "BUILD=$BUILD" >> "$GITHUB_ENV"
+          flutter build appbundle --no-tree-shake-icons --target-platform android-arm64 --build-number="$BUILD"
 
       - name: Upload to Play Store
         uses: r0adkll/upload-google-play@v1
@@ -68,16 +72,37 @@ jobs:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_STORE_SERVICE_ACCOUNT_JSON }}
           packageName: io.xconn.deskconn
           releaseFiles: build/app/outputs/bundle/release/app-release.aab
-          track: ${{ inputs.track || 'internal' }}
+          track: ${{ env.TRACK }}
           status: completed
 
+      - uses: google-github-actions/auth@v3
+        id: play
+        with:
+          credentials_json: ${{ secrets.PLAY_STORE_SERVICE_ACCOUNT_JSON }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/androidpublisher
+
+      - name: Wait for Google Play to publish the build
+        timeout-minutes: 30
+        env:
+          TOKEN: ${{ steps.play.outputs.access_token }}
+        run: |
+          URL="https://androidpublisher.googleapis.com/androidpublisher/v3/applications/io.xconn.deskconn/tracks/$TRACK/releases"
+          while true; do
+            releases=$(curl -fsS --retry 3 -H "Authorization: Bearer $TOKEN" "$URL")
+            if jq -e --argjson build "$BUILD" '
+              any(.releases[]?; .releaseLifecycleState == "RELEASE_LIFECYCLE_STATE_PUBLISHED"
+                and any(.activeArtifacts[]?; .versionCode == $build))
+            ' <<< "$releases"; then
+              break
+            fi
+            sleep 30
+          done
+
       - name: Notify Discord
-        if: success()
         env:
           WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-          TRACK: ${{ inputs.track || 'internal' }}
         run: |
-          BUILD=$(( $(grep '^version:' pubspec.yaml | sed 's/.*+//') + ${{ github.run_number }} ))
           CHANGE=$(git log -1 --format=%s)
           CONTENT=$(printf '**Deskconn Mobile build %s** is on the Play Store (%s track)\n**What changed:** %s\nhttps://play.google.com/store/apps/details?id=io.xconn.deskconn' "$BUILD" "$TRACK" "$CHANGE")
           jq -n --arg content "$CONTENT" '{content: $content}' | curl -sf -H "Content-Type: application/json" -d @- "$WEBHOOK"
