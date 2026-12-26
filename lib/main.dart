@@ -4,7 +4,6 @@ import 'package:deskconn_mobile_app/core/app_foreground.dart';
 import 'dart:async';
 import 'dart:ui';
 
-import 'package:deskconn_mobile_app/core/constants.dart';
 import 'package:deskconn_mobile_app/core/network/connectivity_service.dart';
 import 'package:deskconn_mobile_app/core/share/share_service.dart';
 import 'package:deskconn_mobile_app/core/terminal/terminal_background_service.dart';
@@ -216,7 +215,8 @@ class _AppBootstrapState extends State<AppBootstrap> with WidgetsBindingObserver
       }
       try {
         final session = context.read<SessionProvider>();
-        await session.initialize().timeout(DeskconnConfig.callTimeout);
+        // Each connection attempt and RPC has its own deadline. Let retries finish before choosing a screen.
+        await session.initialize();
         await _resolveAutoOpenDesktop(session);
         if (!completer.isCompleted) completer.complete();
       } catch (e) {
